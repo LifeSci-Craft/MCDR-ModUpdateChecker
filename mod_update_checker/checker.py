@@ -331,6 +331,9 @@ class Checker:
         #: later stage reads it and gives up rather than repeating the same dead request once per
         #: mod — see :meth:`_stage_modrinth`.
         self._upstream_down = False
+        #: Shared worker pool for the duration of :meth:`run` so :class:`HttpClient`'s
+        #: thread-local sessions reuse TCP+TLS keep-alive connections across stages.
+        self._pool: Optional[ThreadPoolExecutor] = None
 
     # -- lifecycle ---------------------------------------------------------------------
 
@@ -355,7 +358,7 @@ class Checker:
         self._cache = ResolveCache(
             cache_path, self.options.cache_ttl_hours, enabled=self.options.use_cache
         )
-        self._map = ProjectMap(map_path, logger=self.logger)
+        self._map = ProjectMap(map_path)
         self._server_unsupported = []
         self._upstream_down = False
         # Said out loud rather than swallowed: an unreadable map is a silent loss of the
@@ -407,6 +410,8 @@ class Checker:
 
         active = self._select_active(scan, entries)
 
+        pool_workers = max(2, min(_MAX_WORKERS, max(1, int(self.options.workers))))
+        self._pool = ThreadPoolExecutor(max_workers=pool_workers)
         try:
             remaining = self._stage_modrinth(active, entries, report, server)
             if remaining and not self._upstream_down:
@@ -414,7 +419,7 @@ class Checker:
                 # answer, and a guess must not be allowed to pre-empt it.
                 remaining = self._stage_manual_map(remaining, entries, server)
             if remaining and not self._upstream_down:
-                self._stage_name_search(remaining, entries, report, server)
+                self._stage_name_search(remaining, entries, server)
             # Advisories are collected **inside** the try, before ``close`` runs in the finally.
             # They are not decoration: the missing-dependency advisory asks the platform one more
             # question, and asking it after ``close()`` is using a client that has been torn
@@ -423,6 +428,10 @@ class Checker:
             # crash here would throw away a check that had otherwise fully succeeded.
             self._collect_advisories(scan, server, report, entries)
         finally:
+            pool = self._pool
+            self._pool = None
+            if pool is not None:
+                pool.shutdown(wait=True)
             self._cache.save()
             self.close()
 
@@ -564,11 +573,17 @@ class Checker:
                 except UpstreamError as error:
                     return {}, error
 
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                latest_job = pool.submit(ask_for_latest)
-                projects_job = pool.submit(ask_for_projects)
+            if self._pool is not None:
+                latest_job = self._pool.submit(ask_for_latest)
+                projects_job = self._pool.submit(ask_for_projects)
                 latest_by_hash, latest_error = latest_job.result()
                 projects, projects_error = projects_job.result()
+            else:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    latest_job = pool.submit(ask_for_latest)
+                    projects_job = pool.submit(ask_for_projects)
+                    latest_by_hash, latest_error = latest_job.result()
+                    projects, projects_error = projects_job.result()
 
             latest_failed = latest_error is not None
             for error in (latest_error, projects_error):
@@ -577,48 +592,30 @@ class Checker:
                         ("note.modrinth_unavailable", {"error": str(error)})
                     )
 
-        # 1d. A hash absent from step 1b means the project publishes nothing for this
-        #     loader/game-version pair, but the endpoint cannot say which of the two is
-        #     missing. One extra per-project question tells them apart, and the two cases
-        #     deserve different advice, so it is asked — but only when there is an answer to
-        #     act on. If the batched call itself failed, ``_apply_modrinth`` reports "no verdict"
-        #     for every one of these mods and never looks at this data, so asking for it would
-        #     be N requests (with their retries and rate-limit grants) thrown away, aimed at a
-        #     platform that has just refused us.
+        # 1d. Merge both follow-up sets into one batch: projects absent from 1b (to tell
+        #     "no loader build" from "no game-version build") and projects whose 1b answer was
+        #     a pre-release excluded by ``check.include_beta`` / ``check.include_alpha``.
         if latest_failed:
             context: Dict[str, List[ModrinthVersion]] = {}
             context_failures: Set[str] = set()
         else:
             answered = set(latest_by_hash.keys())
-            unanswered_projects = sorted(
+            channels = self.options.modrinth_channels()
+            followup_projects = sorted(
                 {
                     version.project_id
                     for mod, version in local.values()
                     if version.project_id and mod.sha1 not in answered
                 }
-            )
-            context, context_failures = self._loader_versions_for(unanswered_projects)
-
-            # The batched "newest build" endpoint has no channel filter, so it can hand back a
-            # beta for a project whose newest *stable* build is older. Those projects need their
-            # version list to answer at all, and they are not in the set above — the batch did
-            # answer for them, it just answered something ``check.include_beta`` excludes. Asked
-            # in one batch, before the loop, so the count stays a constant instead of one request
-            # per affected mod.
-            channels = self.options.modrinth_channels()
-            needs_channel = sorted(
-                {
+                | {
                     latest_by_hash[mod.sha1].project_id
                     for mod, _version in local.values()
                     if mod.sha1 in latest_by_hash
                     and not _in_channels(latest_by_hash[mod.sha1], channels)
-                    and latest_by_hash[mod.sha1].project_id not in context
+                    and latest_by_hash[mod.sha1].project_id
                 }
             )
-            if needs_channel:
-                extra, extra_failures = self._loader_versions_for(needs_channel)
-                context = dict(context, **extra)
-                context_failures = context_failures | extra_failures
+            context, context_failures = self._loader_versions_for(followup_projects)
 
         leftover: List[ScannedMod] = []
         for mod in mods:
@@ -676,15 +673,19 @@ class Checker:
                 self.logger.debug("project %s lookup failed: %s", project_id, error)
                 return project_id, None
 
-        workers = _pool_size(self.options.workers, len(project_ids))
         versions: Dict[str, List[ModrinthVersion]] = {}
         failures: Set[str] = set()
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            for project_id, found in pool.map(fetch, project_ids):
-                if found is None:
-                    failures.add(project_id)
-                else:
-                    versions[project_id] = found
+        if self._pool is not None:
+            results = list(self._pool.map(fetch, project_ids))
+        else:
+            workers = _pool_size(self.options.workers, len(project_ids))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                results = list(pool.map(fetch, project_ids))
+        for project_id, found in results:
+            if found is None:
+                failures.add(project_id)
+            else:
+                versions[project_id] = found
         return versions, failures
 
     def _apply_modrinth(
@@ -731,15 +732,19 @@ class Checker:
 
         channels = self.options.modrinth_channels()
         if not _in_channels(latest, channels):
-            # Only versions already fetched for this project are re-examined; the lookup above
-            # made sure that list exists for exactly the projects this branch can be reached for,
-            # and a channel filter must never cost one request per mod inside the loop.
-            chosen = _pick_channel(context.get(local_version.project_id) or [], channels)
+            # Only versions already fetched for this project are re-examined; filter by game
+            # version before picking the channel fallback so an excluded beta/alpha build
+            # never falls back to a release targeting a different Minecraft version.
+            project_versions = context.get(local_version.project_id) or []
+            compatible_versions = [
+                version
+                for version in project_versions
+                if not server.mc_version or server.mc_version in version.game_versions
+            ]
+            chosen = _pick_channel(compatible_versions, channels)
             if chosen is None:
-                # Nothing in the accepted channels: say "no compatible build" rather than
-                # recommending the pre-release the admin explicitly left out. The wording of
-                # ``_mark_no_compatible_build`` already tells them a build exists that does not
-                # fit, which is exactly the situation.
+                # Nothing in the accepted channels for this game version: say "no compatible
+                # build" rather than recommending the pre-release the admin explicitly left out.
                 self._mark_no_compatible_build(
                     entry, local_version, context, context_failures, server
                 )
@@ -876,6 +881,7 @@ class Checker:
         assert self._modrinth is not None
 
         leftover: List[ScannedMod] = []
+        mapped: List[Tuple[ScannedMod, str]] = []
         for mod in mods:
             entry = entries[mod.file_name]
             if entry.status in (STATUS_IGNORED, STATUS_ERROR) or not mod.identified:
@@ -885,34 +891,56 @@ class Checker:
             if not target:
                 leftover.append(mod)
                 continue
-            # ``False`` means the question could not be asked. Hand it back to the name
-            # search rather than reporting a conclusion — a failure is not an answer, and a
-            # different endpoint might still work.
-            if not self._apply_manual(entry, target, server):
+            mapped.append((mod, target))
+
+        if not mapped:
+            return leftover
+
+        unique_targets = list(dict.fromkeys(target for _, target in mapped))
+        if self._pool is not None:
+            fetched_list = list(self._pool.map(self._fetch_manual_target, unique_targets))
+        else:
+            workers = _pool_size(self.options.workers, len(unique_targets))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                fetched_list = list(pool.map(self._fetch_manual_target, unique_targets))
+        fetched = {target: outcome for target, outcome in zip(unique_targets, fetched_list)}
+
+        for mod, target in mapped:
+            entry = entries[mod.file_name]
+            project, versions, ok = fetched[target]
+            if not ok:
                 leftover.append(mod)
+                continue
+            if project is None:
+                entry.status = STATUS_UNRESOLVED
+                entry.add_note("note.manual_map_unknown_project", project=target)
+                continue
+            assert versions is not None
+            self._settle_by_versions(
+                entry,
+                versions,
+                server,
+                project_url=project.page_url,
+                title=project.title,
+                matched_by=MATCHED_BY_MANUAL,
+                note_key="note.matched_by_manual",
+                note_args={"project": target},
+            )
         return leftover
 
-    def _apply_manual(
-        self, entry: UpdateEntry, target: str, server: ServerContext
-    ) -> bool:
-        """Resolve one entry against the project the admin named. ``False`` = could not ask.
-
-        A reference that does not exist upstream is reported rather than quietly skipped. The
-        admin wrote it, so either it is a typo or the project is gone, and both are things
-        they need told — falling through to the name search would hide a broken mapping behind
-        a guess that happened to work.
-        """
+    def _fetch_manual_target(
+        self, target: str
+    ) -> Tuple[Optional[ModrinthProject], Optional[List[ModrinthVersion]], bool]:
+        """Fetch project + loader versions for one manual-map target. ``ok=False`` = transient error."""
         assert self._modrinth is not None
         try:
             project = self._modrinth.project(target)
         except UpstreamError as error:
             self.logger.debug("project map lookup of %s failed: %s", target, error)
-            return False
+            return None, None, False
 
         if project is None:
-            entry.status = STATUS_UNRESOLVED
-            entry.add_note("note.manual_map_unknown_project", project=target)
-            return True
+            return None, None, True
 
         try:
             versions = self._modrinth.project_versions(
@@ -920,19 +948,9 @@ class Checker:
             )
         except UpstreamError as error:
             self.logger.debug("project map versions for %s failed: %s", target, error)
-            return False
+            return None, None, False
 
-        self._settle_by_versions(
-            entry,
-            versions,
-            server,
-            project_url=project.page_url,
-            title=project.title,
-            matched_by=MATCHED_BY_MANUAL,
-            note_key="note.matched_by_manual",
-            note_args={"project": target},
-        )
-        return True
+        return project, versions, True
 
     # -- stage 3: name search ----------------------------------------------------------
 
@@ -940,7 +958,6 @@ class Checker:
         self,
         mods: Sequence[ScannedMod],
         entries: Dict[str, UpdateEntry],
-        report: Report,
         server: ServerContext,
     ) -> None:
         """Last resort: match the mod id against a project slug, exactly.
@@ -1000,12 +1017,16 @@ class Checker:
         if not queue:
             return
 
-        workers = _pool_size(self.options.workers, len(queue))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            # ``list`` so the pool is drained: an exception raised by a worker has to reach the
-            # caller, and a lazily consumed ``map`` would swallow it until the iterator is read.
-            list(pool.map(lambda mod: self._identify_by_name(mod, entries[mod.file_name], server),
-                          queue))
+        if self._pool is not None:
+            list(self._pool.map(lambda mod: self._identify_by_name(mod, entries[mod.file_name], server),
+                                queue))
+        else:
+            workers = _pool_size(self.options.workers, len(queue))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                # ``list`` so the pool is drained: an exception raised by a worker has to reach the
+                # caller, and a lazily consumed ``map`` would swallow it until the iterator is read.
+                list(pool.map(lambda mod: self._identify_by_name(mod, entries[mod.file_name], server),
+                              queue))
 
     def _identify_by_name(
         self, mod: ScannedMod, entry: UpdateEntry, server: ServerContext
@@ -1022,7 +1043,7 @@ class Checker:
 
         asked_modrinth = bool(self.options.use_modrinth)
         by_modrinth = (
-            self._match_on_modrinth(mod, entry, query, server) if asked_modrinth else False
+            self._match_on_modrinth(entry, query, server) if asked_modrinth else False
         )
         if by_modrinth:
             return
@@ -1044,7 +1065,7 @@ class Checker:
             self._cache.put(mod.sha1, {"resolved": False})
 
     def _match_on_modrinth(
-        self, mod: ScannedMod, entry: UpdateEntry, query: str, server: ServerContext
+        self, entry: UpdateEntry, query: str, server: ServerContext
     ) -> Optional[bool]:
         """``True`` resolved, ``False`` asked and not found, ``None`` could not ask."""
         assert self._modrinth is not None
@@ -1120,27 +1141,31 @@ class Checker:
         # changes precisely because they do not want to be told about pre-releases.
         channels = self.options.modrinth_channels()
         in_channel = [version for version in versions if _in_channels(version, channels)]
-        accepted = in_channel or list(versions)
         if not in_channel:
-            # No version in the accepted channels: fall back rather than claim the project
-            # publishes nothing, and say so, or the report would recommend a pre-release with no
-            # explanation of why. Turning on ``check.include_beta`` is what removes the note.
+            # No version in the accepted channels: show what exists with an explanation,
+            # matching Stage 1's ``_mark_no_compatible_build``, without marking an excluded
+            # pre-release as an available update or downloadable target.
+            newest = versions[0]
+            entry.latest_version = newest.version_number
+            entry.released_at = newest.date_published
+            entry.release_channel = newest.version_type
+            entry.status = STATUS_NO_COMPATIBLE_BUILD
             entry.add_note(
                 "note.prerelease_fallback",
-                channel=versions[0].version_type or "release",
+                channel=newest.version_type or "release",
                 setting=", ".join(channels),
             )
+            return
 
         compatible = [
             version
-            for version in accepted
+            for version in in_channel
             if not server.mc_version or server.mc_version in version.game_versions
         ]
-        newest = (compatible or accepted)[0]
+        newest = (compatible or in_channel)[0]
         entry.latest_version = newest.version_number
         entry.released_at = newest.date_published
         entry.release_channel = newest.version_type
-        _record_download(entry, newest)
 
         if not compatible and server.mc_version:
             entry.status = STATUS_NO_COMPATIBLE_BUILD
@@ -1152,6 +1177,7 @@ class Checker:
             )
             return
 
+        _record_download(entry, newest)
         self._decide_by_string(entry)
 
     @staticmethod

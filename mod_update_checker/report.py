@@ -383,11 +383,28 @@ class UpdateEntry:
         return self
 
     def to_dict(self) -> Dict[str, Any]:
-        data = asdict(self)
-        data["notes"] = [
-            {"key": key, "args": args} for key, args in self.notes
-        ]
-        return data
+        return {
+            "mod_id": self.mod_id,
+            "name": self.name,
+            "file_name": self.file_name,
+            "local_version": self.local_version,
+            "latest_version": self.latest_version,
+            "status": self.status,
+            "platform": self.platform,
+            "matched_by": self.matched_by,
+            "project_url": self.project_url,
+            "download_url": self.download_url,
+            "download_filename": self.download_filename,
+            "download_sha1": self.download_sha1,
+            "download_sha512": self.download_sha512,
+            "download_size": self.download_size,
+            "size_bytes": self.size_bytes,
+            "age_days": self.age_days,
+            "released_at": self.released_at,
+            "release_channel": self.release_channel,
+            "notes": [{"key": key, "args": args} for key, args in self.notes],
+            "error": self.error,
+        }
 
     @classmethod
     def from_dict(cls, data: Any) -> Optional["UpdateEntry"]:
@@ -594,9 +611,9 @@ class Report:
         # agree on every character ``int()`` accepts.
         if text.isdecimal():
             number = int(text)
-            for index, entry in self.indexed_entries():
-                if index == number:
-                    return entry, ""
+            ordered = self.sorted_entries()
+            if 1 <= number <= len(ordered):
+                return ordered[number - 1], ""
             return None, "out-of-range"
 
         wanted = text.lower()
@@ -1085,11 +1102,12 @@ def _fit_cell(text: str, width: int) -> str:
     precision the client cannot draw.
     """
     if text_quarters(text) > width:
+        ellipsis_w = text_quarters(ELLIPSIS)
         kept = ""
         used = 0
         for char in text:
             char_width = char_quarters(char)
-            if used + char_width + text_quarters(ELLIPSIS) > width:
+            if used + char_width + ellipsis_w > width:
                 break
             kept += char
             used += char_width
@@ -1257,11 +1275,15 @@ def render_entry_lines(
     place on every row, which is exactly the ragged look a list of URLs produces.
     """
     parts = [_entry_parts(entry, tr, verbose) for entry in entries]
-    width = max((display_width(description) for description, link in parts if link), default=0)
+    measured = [
+        (description, link, display_width(description) if link else 0)
+        for description, link in parts
+    ]
+    width = max((desc_width for _desc, link, desc_width in measured if link), default=0)
     lines: List[str] = []
-    for description, link in parts:
+    for description, link, desc_width in measured:
         if link:
-            lines.append("  " + _pad_to(description, width) + _LINK_GAP + link)
+            lines.append("  " + description + " " * max(0, width - desc_width) + _LINK_GAP + link)
         else:
             lines.append("  " + description)
     return lines
@@ -1509,7 +1531,7 @@ _INDEX_FIXED_LINES = 8
 
 def render_index(
     report: Report, tr: Translator, entries=None, page: int = 1, budget: int = CHAT_PAGE_LINES,
-    command: str = "!!modupdate",
+    command: str = "!!modupdate", include_text: bool = True,
 ):
     """``(rows, tail, page_info)`` for one page of the numbered listing.
 
@@ -1541,7 +1563,7 @@ def render_index(
 
     shown, page, pages = index_page(indexed, page, max(1, budget - _INDEX_FIXED_LINES))
     rows = [
-        (number, entry, render_index_row(number, entry, tr))
+        (number, entry, render_index_row(number, entry, tr) if include_text else "")
         for number, entry in shown
     ]
 

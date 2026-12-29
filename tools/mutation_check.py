@@ -98,15 +98,15 @@ def mutations():
 
     add("JSON writes to one target are no longer serialised",
         JSONFILE,
-        "    payload_text = json_text(payload, sort_keys)\n    with _write_lock_for(target):",
-        "    payload_text = json_text(payload, sort_keys)\n"
+        "    target.parent.mkdir(parents=True, exist_ok=True)\n    with _write_lock_for(target):",
+        "    target.parent.mkdir(parents=True, exist_ok=True)\n"
         "    if True:  # mutation: no lock, so two renames race for one destination",
         ["tests/test_jsonfile.py"])
 
     add("the ledger writes only what one instance remembers",
         DOWNLOADS,
-        "            merged = self._read_records()",
-        "            merged = dict(self._records)  # mutation: skip the merge",
+        "            merged, merged_consumed = self._read_state()",
+        "            merged, merged_consumed = dict(self._records), set(self._consumed)  # mutation: skip the merge",
         ["tests/test_downloads.py", "-k", "concurrent_instances"])
 
     add("unsafe download names are accepted",

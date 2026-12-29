@@ -96,42 +96,20 @@ def json_text(payload: Any, sort_keys: bool = False) -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=sort_keys)
 
 
-def write_json(path: Union[str, Path], payload: Any, sort_keys: bool = False) -> None:
-    """Write ``payload`` to ``path`` so a reader sees either the old file or the new one.
-
-    Raises ``OSError`` on a file that cannot be written, like any other write: the callers
-    differ in whether that is worth a warning (the cache) or worth nothing at all (a flag that
-    only prevents a repeated message), and swallowing it here would take that choice away.
-
-    The temporary name is **unique per call**, not derived from the target alone. Two writers of
-    the same file used to share ``<name>.tmp``: one of them could rename it away while the other
-    was still writing it, and the loser's ``os.replace`` then either raised
-    ``FileNotFoundError`` or — worse — put the *other* writer's bytes in place. The clash is not
-    hypothetical here: the download ledger is written from MCDR's command thread and from the
-    check thread at the same time, which is exactly the case ``DownloadLedger`` is careful about.
-    ``tempfile.mkstemp`` supplies the name rather than ``pid`` + ``threading.get_ident()``,
-    because a thread ident is recycled once a thread exits (measured: 4000 sequential threads
-    produced 1931 distinct idents), so it is not the uniqueness it looks like.
-
-    Uniqueness of the name is necessary but **not sufficient**: what actually fails is two
-    concurrent ``os.replace`` calls aimed at one destination. Windows refuses the second one with
-    ``WinError 5`` rather than letting it win, so the loser's save is silently lost — the cache
-    entry or the approval state it was writing never lands. Writes to one target are therefore
-    serialised on a per-path lock held across the write *and* the rename, and the rename itself is
-    retried a few times with a short backoff. Callers keep seeing one of two states on disk; they
-    just no longer contend for it.
-    """
+def _atomic_write(
+    path: Union[str, Path], text: str, newline: Optional[str] = None
+) -> None:
+    """Write ``text`` to a unique sibling temporary file and replace ``path`` atomically."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    payload_text = json_text(payload, sort_keys)
     with _write_lock_for(target):
         handle, temporary_name = tempfile.mkstemp(
             dir=str(target.parent), prefix=target.name + ".", suffix=".tmp"
         )
         temporary = Path(temporary_name)
         try:
-            with os.fdopen(handle, "w", encoding="utf-8") as stream:
-                stream.write(payload_text)
+            with os.fdopen(handle, "w", encoding="utf-8", newline=newline) as stream:
+                stream.write(text)
             _replace_with_retry(temporary, target)
         except BaseException:
             # Either the write or every rename attempt failed: take our own temporary file away
@@ -144,31 +122,14 @@ def write_json(path: Union[str, Path], payload: Any, sort_keys: bool = False) ->
             raise
 
 
-def write_text(path: Union[str, Path], text: str) -> None:
-    """Write ``text`` to ``path`` with the same old-file-or-new-file guarantee as JSON.
+def write_json(path: Union[str, Path], payload: Any, sort_keys: bool = False) -> None:
+    """Write ``payload`` to ``path`` so a reader sees either the old file or the new one."""
+    _atomic_write(path, json_text(payload, sort_keys))
 
-    For the one non-JSON file the plugin keeps: the human-readable copy of the last report, next
-    to the JSON one. It would have been simpler to leave that one on a plain ``open(..., "w")``,
-    but then the two files written side by side would have different crash behaviour, and the
-    reader has no way to tell which of them they are looking at.
-    """
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with _write_lock_for(target):
-        handle, temporary_name = tempfile.mkstemp(
-            dir=str(target.parent), prefix=target.name + ".", suffix=".tmp"
-        )
-        temporary = Path(temporary_name)
-        try:
-            with os.fdopen(handle, "w", encoding="utf-8", newline="") as stream:
-                stream.write(text)
-            _replace_with_retry(temporary, target)
-        except BaseException:
-            try:
-                temporary.unlink()
-            except OSError:
-                pass
-            raise
+
+def write_text(path: Union[str, Path], text: str) -> None:
+    """Write ``text`` to ``path`` with the same old-file-or-new-file guarantee as JSON."""
+    _atomic_write(path, text, newline="")
 
 
 def read_json(path: Union[str, Path]) -> Optional[Any]:

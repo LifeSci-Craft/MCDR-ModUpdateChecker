@@ -21,7 +21,7 @@ import json
 import threading
 import time
 from collections import deque
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import requests
@@ -177,9 +177,17 @@ class HttpClient:
         elif callable(session) and not hasattr(session, "request"):
             self._session_factory = session
         else:
-            self._session_factory = lambda: session  # noqa: E731 - one injected instance
+            owner_tid = threading.get_ident()
+            injected = session
+
+            def _injected_or_new() -> requests.Session:
+                if threading.get_ident() == owner_tid:
+                    return injected
+                return requests.Session()
+
+            self._session_factory = _injected_or_new
         self._thread_local = threading.local()
-        self._sessions: Dict[int, requests.Session] = {}
+        self._sessions: List[requests.Session] = []
         self._sessions_lock = threading.Lock()
 
     # -- internals ---------------------------------------------------------------------
@@ -207,7 +215,7 @@ class HttpClient:
             session = self._new_session()
             self._thread_local.session = session
             with self._sessions_lock:
-                self._sessions[threading.get_ident()] = session
+                self._sessions.append(session)
         return session
 
     @property
@@ -337,10 +345,13 @@ class HttpClient:
                 if attempt >= self.retries:
                     raise
                 wait = min(self.backoff_base * (2 ** attempt), 20.0)
+                cause_name = (
+                    type(error.__cause__).__name__ if error.__cause__ is not None else "error"
+                )
                 self._log(
                     "debug",
                     "reading {} failed ({}), retrying in {:.1f}s".format(
-                        url, type(error.__cause__).__name__ or "error", wait
+                        url, cause_name, wait
                     ),
                 )
                 time.sleep(wait)
@@ -353,9 +364,11 @@ class HttpClient:
         )
 
     def _read_body(self, response: "requests.Response", url: str, status: int) -> str:
-        """An error response's text, bounded like any other body."""
+        """An error response's text, bounded without buffering the full body."""
+        limit = min(4096, self.json_max_bytes)
         try:
-            return response.content[: self.json_max_bytes].decode("utf-8", errors="replace")
+            chunk = next(response.iter_content(chunk_size=limit), b"")
+            return (chunk or b"")[:limit].decode("utf-8", errors="replace")
         except requests.RequestException:
             return ""
 
@@ -572,7 +585,7 @@ class HttpClient:
         users of the client.
         """
         with self._sessions_lock:
-            sessions = list(dict.fromkeys(self._sessions.values()))
+            sessions = list(dict.fromkeys(self._sessions))
             self._sessions.clear()
         for session in sessions:
             try:
