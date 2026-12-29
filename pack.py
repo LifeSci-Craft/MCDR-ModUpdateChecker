@@ -36,6 +36,7 @@ import sys
 import tokenize
 import zipfile
 from pathlib import Path
+from typing import List, Optional
 
 SRC = Path(__file__).resolve().parent
 
@@ -46,13 +47,9 @@ SRC = Path(__file__).resolve().parent
 # "this timestamp carries no information".
 FIXED_ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 
-#: Trimmed to its latest section on the way into the artifact (see ``packaged_changelog``).
-CHANGELOG_NAME = "CHANGELOG.md"
-
 ROOT_FILES = {
     "mcdreforged.plugin.json",
     "LICENSE",
-    CHANGELOG_NAME,
 }
 
 # Code package: same name as the plugin id.
@@ -131,10 +128,18 @@ def _blank_comments(source: str) -> str:
     return "".join(lines)
 
 
-def _blank_docstrings(source: str) -> str:
-    """Same treatment for docstrings.
+def _is_string_expr(stmt: ast.stmt) -> bool:
+    return (
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Constant)
+        and isinstance(stmt.value.value, str)
+    )
 
-    A body whose only statement was the docstring gets ``pass`` instead, otherwise the
+
+def _blank_docstrings(source: str) -> str:
+    """Same treatment for docstrings, including class attribute docstrings.
+
+    A body whose only statements were docstrings gets ``pass`` instead, otherwise the
     result would not compile.
     """
     tree = ast.parse(source)
@@ -147,23 +152,31 @@ def _blank_docstrings(source: str) -> str:
         body = node.body
         if not body:
             continue
-        first = body[0]
-        if not (
-            isinstance(first, ast.Expr)
-            and isinstance(first.value, ast.Constant)
-            and isinstance(first.value.value, str)
-        ):
-            continue
+        header_line = getattr(node, "lineno", None)
+        if isinstance(node, ast.ClassDef):
+            candidates = [stmt for stmt in body if _is_string_expr(stmt)]
+        else:
+            candidates = [body[0]] if _is_string_expr(body[0]) else []
         # ``def f(): "doc"`` puts the docstring on the header line; blanking that line would
         # delete the definition. Leave such (rare) forms untouched.
-        header_line = getattr(node, "lineno", None)
-        if header_line is not None and first.lineno == header_line:
+        targets = [
+            stmt
+            for stmt in candidates
+            if header_line is None or stmt.lineno != header_line
+        ]
+        if not targets:
             continue
-        lines[first.lineno - 1] = (
-            " " * first.col_offset + "pass\n" if len(body) == 1 else "\n"
-        )
-        for index in range(first.lineno, first.end_lineno):
-            lines[index] = "\n"
+        needs_pass = not isinstance(node, ast.Module) and len(targets) == len(body)
+        for pos, stmt in enumerate(targets):
+            first_line = lines[stmt.lineno - 1]
+            newline = "\n" if first_line.endswith("\n") else ""
+            if needs_pass and pos == 0:
+                lines[stmt.lineno - 1] = " " * stmt.col_offset + "pass" + newline
+            else:
+                lines[stmt.lineno - 1] = newline
+            for index in range(stmt.lineno, stmt.end_lineno):
+                end_nl = "\n" if lines[index].endswith("\n") else ""
+                lines[index] = end_nl
     return "".join(lines)
 
 
@@ -187,49 +200,38 @@ def packaged_source(path: Path) -> bytes:
     return stripped.encode("utf-8")
 
 
+def packaged_json(path: Path) -> bytes:
+    """Ship JSON files minified (UTF-8, LF) while keeping repository JSON pretty-printed."""
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
 def packaged_bytes(path: Path) -> bytes:
     """The bytes to ship for one non-Python file, with line endings normalised.
 
     See :data:`TEXT_SUFFIXES` for why the normalisation has to happen here rather than being
     left to the working tree.
     """
+    if path.suffix == ".json":
+        return packaged_json(path)
     data = path.read_bytes()
     if path.suffix in TEXT_SUFFIXES:
         return data.replace(b"\r\n", b"\n")
     return data
 
 
-def packaged_changelog(path: Path) -> bytes:
-    """The changelog as it ships: **only the latest release section**.
-
-    The artifact is supposed to carry one release's notes (older ones live on the release
-    page) — this is what makes that true rather than merely intended. v1.6.0 shipped a
-    28,363-byte changelog with 1.0.0–1.6.0 in it, whose own header said the file keeps only
-    the latest version, which is 29.4% of that artifact and a direct contradiction of
-    :data:`ROOT_FILES`' description. Trimming here means the repository file may accumulate
-    history without the artifact growing, and the guard below makes an empty or unparsable
-    changelog fail the pack instead of shipping silently.
-    """
-    text = packaged_bytes(path).decode("utf-8")
-    lines = text.splitlines(keepends=True)
-    headings = [index for index, line in enumerate(lines) if line.startswith("## ")]
-    if not headings:
-        raise SystemExit("{} carries no '## <version>' section".format(path.name))
-    if len(headings) > 1:
-        text = "".join(lines[: headings[1]])
-    if sum(1 for line in text.splitlines() if line.startswith("## ")) != 1:
-        raise SystemExit("{} did not trim to a single release".format(path.name))
-    return text.encode("utf-8")
-
-
-def build(out_path: Path) -> Path:
-    files = collect()
+def build(out_path: Path, files: Optional[List[Path]] = None) -> Path:
+    if files is None:
+        files = collect()
     if not files:
         raise SystemExit("nothing to pack; is mcdreforged.plugin.json present?")
     mandatory = SRC / "mcdreforged.plugin.json"
     if mandatory not in files:
         raise SystemExit("mcdreforged.plugin.json must be in the package")
-    if not any(p.parent == SRC / PACKAGE_NAME for p in files):
+    if not any(
+        p.suffix == ".py" and p.relative_to(SRC).parts[:1] == (PACKAGE_NAME,)
+        for p in files
+    ):
         raise SystemExit("{} contains no .py files".format(PACKAGE_NAME))
     if not any(
         p.suffix == ".json" and p.parent.name in PACKAGE_DATA_DIRS for p in files
@@ -244,8 +246,6 @@ def build(out_path: Path) -> Path:
             rel = path.relative_to(SRC).as_posix()
             if path.suffix == ".py":
                 data = packaged_source(path)
-            elif path.name == CHANGELOG_NAME:
-                data = packaged_changelog(path)
             else:
                 data = packaged_bytes(path)
             # Hand-built ZipInfo rather than archive.write(): mtime, permission bits and
@@ -255,7 +255,7 @@ def build(out_path: Path) -> Path:
             info.compress_type = zipfile.ZIP_DEFLATED
             info.create_system = 3              # unix
             info.external_attr = 0o644 << 16    # regular file, rw-r--r--
-            archive.writestr(info, data)
+            archive.writestr(info, data, compresslevel=9)
     return out_path
 
 
@@ -265,9 +265,10 @@ def main() -> int:
     else:
         out_path = SRC / "ModUpdateChecker-v{}.mcdr".format(plugin_version())
 
-    build(out_path)
+    files = collect()
+    build(out_path, files=files)
     size_kib = out_path.stat().st_size / 1024
-    print("packed {} files -> {} ({:.1f} KiB)".format(len(collect()), out_path, size_kib))
+    print("packed {} files -> {} ({:.1f} KiB)".format(len(files), out_path, size_kib))
     return 0
 
 

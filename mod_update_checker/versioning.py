@@ -125,6 +125,7 @@ def _tokenize(text: str) -> List[Token]:
                 tokens.append((0, _normalise_digits(run), "", dashed))
             else:
                 tokens.append((1, "", run.lower(), dashed))
+            dashed = False
     return tokens
 
 
@@ -132,88 +133,57 @@ def _is_prerelease_token(token: Token) -> bool:
     return token[0] == 1 and token[2] in _PRERELEASE_RANK
 
 
+def _token_bucket(token: Token) -> int:
+    """Strict total-order class for a token relative to end-of-stream (class 0).
+
+    Mapping every token onto a single class relative to ``0`` (end of stream) and comparing
+    lexicographically makes :func:`compare` a mathematical strict weak order with no
+    non-transitivity cycles (such as ``1.0.0.a > 1.0.0 > 1.0.0-1 > 1.0.0.a``):
+
+    * ``-3``: spelled-out pre-release markers (``alpha``, ``beta``, ``rc``, ...)
+    * ``-2``: non-marker text introduced by ``-`` (``-a``, ``-b``)
+    * ``-1``: numbers introduced by ``-`` (``-1``, ``-0.5.3``)
+    * `` 0``: end of version string (shorter side ends)
+    * ``+1``: non-marker text after ``.``/``_`` or at start (``.a``, ``mc``)
+    * ``+2``: numbers after ``.``/``_`` or at start (``.1``, ``26.3.1``)
+    """
+    if _is_prerelease_token(token):
+        return -3
+    if token[3]:
+        return -2 if token[0] == 1 else -1
+    return 1 if token[0] == 1 else 2
+
+
 def _compare_tokens(left: Sequence[Token], right: Sequence[Token]) -> int:
     """Compare two token streams. Returns -1, 0 or 1."""
     for index in range(min(len(left), len(right))):
         a, b = left[index], right[index]
-        if a[0] == 0 and b[0] == 0:
+        bucket_a = _token_bucket(a)
+        bucket_b = _token_bucket(b)
+        if bucket_a != bucket_b:
+            return -1 if bucket_a < bucket_b else 1
+        if bucket_a == -3:
+            rank_a = _PRERELEASE_RANK[a[2]]
+            rank_b = _PRERELEASE_RANK[b[2]]
+            if rank_a != rank_b:
+                return -1 if rank_a < rank_b else 1
+            continue
+        if a[0] == 0:
             verdict = _compare_digits(a[1], b[1])
             if verdict != 0:
                 return verdict
             continue
-        if a[0] == 1 and b[0] == 1:
-            rank_a = _PRERELEASE_RANK.get(a[2])
-            rank_b = _PRERELEASE_RANK.get(b[2])
-            if rank_a is not None and rank_b is not None:
-                if rank_a != rank_b:
-                    return -1 if rank_a < rank_b else 1
-                continue
-            if a[2] != b[2]:
-                return -1 if a[2] < b[2] else 1
-            continue
-        # One side numeric, the other textual. A number always outranks a word, which is
-        # what makes ``1.0.0`` beat ``1.0.0-rc`` and ``1.21`` beat ``mc1.21``.
-        return 1 if a[0] == 0 else -1
+        if a[2] != b[2]:
+            return -1 if a[2] < b[2] else 1
 
     if len(left) == len(right):
         return 0
 
     longer = left if len(left) > len(right) else right
-    extra = longer[min(len(left), len(right)):]
-    # What an extra trailing segment means, stated as one rule because two rules is how this
-    # went wrong before:
-    #
-    # * a **pre-release marker** makes the version older — ``1.0.0`` beats ``1.0.0-rc.1``. Only
-    #   the first extra token is consulted, since the rest of a pre-release identifier is its
-    #   sequence number (``-rc.1`` -> ``rc`` + 1) and would otherwise mask the marker.
-    # * a **pre-release suffix** makes it older: ``1.0.0`` beats ``1.0.0-rc.1``, and also beats
-    #   ``1.0.0-1`` and ``1.0.0-a``. SemVer's rule is that everything after the first ``-`` is a
-    #   pre-release identifier, and its *numeric* form ranks lowest — which is exactly why this
-    #   cannot be decided one token at a time. Doing that made ``1.0.0-a.1 < 1.0.0``,
-    #   ``1.0.0 < 1.0.0-1`` and ``1.0.0-a.1 < 1.0.0-1`` all hold at once, so "sort and take the
-    #   last" depended on the order the strings arrived in. What decides it is the extra
-    #   segments *as a whole*: a marker anywhere in them, or nothing but numbers.
-    # * a number after a **dot** is another component, so the longer side wins: ``26.3.1`` beats
-    #   ``26.3`` and ``1.0.1`` beats ``1.0``. Reading that as a pre-release sequence would invert
-    #   a whole class of ordinary version numbers.
-    # * **anything else** is a genuine extension, so the longer side wins: ``1.19.2-0.5.3`` beats
-    #   a bare ``1.19.2``. That is a judgement call — the dash there separates a game version
-    #   from a mod version rather than introducing a pre-release — but it is the reading that
-    #   matches what authors mean, and it stays transitive because the pre-release test above
-    #   looks at the same "extra segments" for every pair of strings.
-    if extra and _looks_like_prerelease(extra):
+    next_token = longer[min(len(left), len(right))]
+    if _token_bucket(next_token) < 0:
         return -1 if longer is left else 1
     return 1 if longer is left else -1
-
-
-def _looks_like_prerelease(tokens: Sequence[Token]) -> bool:
-    """Whether a run of extra trailing tokens is a pre-release identifier.
-
-    True when it carries a spelled-out marker anywhere (``rc.1``, ``beta.2``) or is introduced by
-    a dash and is nothing but numbers (``-1``, ``-2.3``) — SemVer's numeric pre-release
-    identifiers, which rank below the release they lead to.
-
-    The dash matters: ``1.0.0-1`` is a pre-release sequence while ``1.0.0.1`` is a fourth version
-    component, and reading the second as a pre-release would invert ``26.3`` against ``26.3.1``.
-    It matters for the *first* extra token only, because the dash that introduces a pre-release
-    is the one that separates it from the core.
-
-    Something that starts with a letter is a pre-release however it is spelled — that is what
-    replaces the ``a``/``b`` abbreviations the rank table used to carry, and it keeps a bare
-    ``-a`` (a sequence number, not a channel) on the *older* side of its core. The all-numbers
-    case after a dash is also a pre-release, which makes ``1.19.2-0.5.3`` read as "0.5.3 of
-    1.19.2" rather than "1.19.2 plus more": a deliberate change from the old behaviour, and what
-    keeps the order consistent, because the alternative lets a three-component suffix outrank
-    the core while a one-component one does not.
-    """
-    if not tokens:
-        return False
-    if any(_is_prerelease_token(token) for token in tokens):
-        return True
-    if tokens[0][0] == 1 and tokens[0][3]:
-        # ``-a``, ``-a.1``, ``-snapshot2``: a word after the dash, whatever the word is.
-        return True
-    return tokens[0][3] and all(token[0] == 0 for token in tokens)
 
 
 def _split_build(text: str) -> Tuple[str, str]:

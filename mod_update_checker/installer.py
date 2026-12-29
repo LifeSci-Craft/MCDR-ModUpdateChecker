@@ -31,10 +31,10 @@ import os
 import re
 import shutil
 import threading
-import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 from .digests import digests_of_file
 from .downloads import DownloadLedger, is_safe_component, safe_jar_name
@@ -214,6 +214,8 @@ class InstallOptions:
     #: off, the plugin must touch only what it was asked to touch — installing the rest would
     #: turn a per-mod instruction into a blanket one.
     approved_only: bool = False
+    #: Installed file names whose download is currently in flight and must not be touched.
+    skip_locals: Tuple[str, ...] = ()
 
 
 def pending_records(ledger: DownloadLedger, approved_only: bool) -> List[str]:
@@ -446,52 +448,65 @@ def install_pending(
     """
     results: List[InstallResult] = []
     installed = False
+    consumed_hashes: Set[str] = set()
+    skipped_locals = set(options.skip_locals)
     for key in pending_records(ledger, options.approved_only):
         record = ledger.get(key) or {}
+        if skipped_locals and str(record.get("local") or "") in skipped_locals:
+            continue
         result = _install_one(record, options)
         results.append(result)
         if result.status == STATUS_INSTALLED:
             installed = True
-            _remove_consumed_download(ledger, options, record, logger)
+            digest = str(record.get("sha1") or "").lower()
+            removed = _remove_consumed_download(options, record, logger)
+            if digest:
+                consumed_hashes.add(digest)
+                if not removed:
+                    ledger.mark_consumed(digest)
             ledger.forget(key)
             ledger.save()
         elif result.status == STATUS_SKIPPED and result.detail in _PERMANENT_REASONS:
             ledger.update(
                 key,
-                failed_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                failed_at=datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
                 failed_reason=result.detail,
             )
             ledger.save()
         _log(logger, result)
-    if installed:
-        # Once per run rather than once per jar, and only when something was actually installed:
-        # a stop with nothing to do must not go walking the folder.
-        _sweep_consumed_downloads(ledger, options, logger)
+    if (installed or ledger.consumed_sha1s()) and not skipped_locals:
+        # Once per run rather than once per jar, and only when something was installed or
+        # a previous run left an unlinked consumed hash behind.
+        _sweep_consumed_downloads(ledger, options, logger, consumed_sha1s=consumed_hashes)
     return results
 
 
 def _remove_consumed_download(
-    ledger: DownloadLedger,
     options: InstallOptions,
     record: Dict[str, Any],
     logger: Optional[Any],
-) -> None:
-    """Delete the download an install just consumed. A failure is a debug line, not an error."""
+) -> bool:
+    """Delete the download an install just consumed. Returns True when gone, False on OSError."""
     # The name was validated by ``_install_one_locked`` on the way in — it is the same record,
     # after a successful install, so this only has to join it to the folder.
     path = options.downloads_folder / str(record.get("file") or "")
     try:
         path.unlink()
+        return True
     except FileNotFoundError:
-        return
+        return True
     except OSError as error:
         # Windows refuses while another handle is open, which is exactly the case for a jar the
         # server is reading. The directory sweep below gets it on a later run.
         _debug(logger, "could not remove the installed download {}: {}".format(path, error))
+        return False
 
 
 def _sweep_consumed_downloads(
-    ledger: DownloadLedger, options: InstallOptions, logger: Optional[Any] = None
+    ledger: DownloadLedger,
+    options: InstallOptions,
+    logger: Optional[Any] = None,
+    consumed_sha1s: Optional[Iterable[str]] = None,
 ) -> List[str]:
     """Delete leftover downloads this plugin provably wrote, once nothing claims them.
 
@@ -502,17 +517,26 @@ def _sweep_consumed_downloads(
 
     * it must be a bare ``.jar``/``.part`` name inside the folder (never a path, and never
       something the admin keeps there by hand);
-    * its SHA-1 must be one the ledger recorded for a download, so the file is *self-proving* to
-      have come from this plugin. A jar whose bytes this plugin has no record of is left alone:
-      deleting a file that might be the admin's own is the one mistake this module must not make.
+    * its SHA-1 must be one the ledger recorded for a download (either active under another
+      name, consumed in this run, or remembered in ``ledger.consumed_sha1s()``), so the file
+      is *self-proving* to have come from this plugin. A jar whose bytes this plugin has no
+      record of is left alone: deleting a file that might be the admin's own is the one mistake
+      this module must not make.
 
     Returns the names removed, for the tests and the log.
     """
     folder = options.downloads_folder
     if not folder.is_dir():
         return []
-    tracked = set()
-    known: Dict[str, str] = {}
+    tracked: Set[str] = set()
+    known: Set[str] = set()
+    persisted_consumed = ledger.consumed_sha1s()
+    known.update(persisted_consumed)
+    if consumed_sha1s:
+        for digest in consumed_sha1s:
+            cleaned = str(digest or "").strip().lower()
+            if cleaned:
+                known.add(cleaned)
     for key in ledger.records():
         item = ledger.get(key) or {}
         name = str(item.get("file") or "")
@@ -523,12 +547,13 @@ def _sweep_consumed_downloads(
             tracked.add(name)
         digest = str(item.get("sha1") or "").lower()
         if digest:
-            known[digest] = name
+            known.add(digest)
 
     if not known:
         return []
 
     removed: List[str] = []
+    swept_persisted: Set[str] = set()
     try:
         candidates = sorted(folder.iterdir())
     except OSError as error:
@@ -551,6 +576,12 @@ def _sweep_consumed_downloads(
             _debug(logger, "could not remove the leftover download {}: {}".format(path, error))
             continue
         removed.append(path.name)
+        if digest in persisted_consumed:
+            swept_persisted.add(digest)
+    if swept_persisted:
+        for digest in swept_persisted:
+            ledger.clear_consumed(digest)
+        ledger.save()
     if removed:
         _debug(
             logger,

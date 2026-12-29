@@ -87,9 +87,8 @@ class ProjectMap:
 
     VERSION = VERSION
 
-    def __init__(self, path: Optional[Union[str, Path]], logger: Optional[Any] = None) -> None:
+    def __init__(self, path: Optional[Union[str, Path]]) -> None:
         self.path: Optional[Path] = Path(path) if path is not None else None
-        self.logger = logger
         self._by_sha1: Dict[str, str] = {}
         self._by_mod_id: Dict[str, str] = {}
         #: Entries dropped for being unusable, so the warning can say how many.
@@ -99,11 +98,6 @@ class ProjectMap:
         self._load()
 
     # -- reading -----------------------------------------------------------------------
-
-    def _debug(self, message: str) -> None:
-        handler = getattr(self.logger, "debug", None) if self.logger else None
-        if handler is not None:
-            handler(message)
 
     @staticmethod
     def _section(data: Dict[str, Any], name: str) -> Dict[str, str]:

@@ -42,7 +42,7 @@ sys.path.insert(0, str(REPO))
 import pack  # noqa: E402
 
 #: Everything that may appear in the archive. Anything else is a bug in the packer.
-EXPECTED_ROOT_FILES = {"mcdreforged.plugin.json", "LICENSE", "CHANGELOG.md"}
+EXPECTED_ROOT_FILES = {"mcdreforged.plugin.json", "LICENSE"}
 
 #: Root-level entries that must never ship. MCDR rejects a packed plugin containing a
 #: root-level module, so these are not merely untidy — they break loading.
@@ -50,6 +50,7 @@ EXPECTED_ROOT_FILES = {"mcdreforged.plugin.json", "LICENSE", "CHANGELOG.md"}
 #: Both READMEs are listed. ``README-dev.md`` would not match the ``README.md`` prefix, so
 #: leaving it out here is how the developer notes end up inside a user's plugin folder.
 FORBIDDEN_ROOTS = (
+    "CHANGELOG.md",
     "README.md",
     "README-dev.md",
     "README_en.md",
@@ -188,15 +189,16 @@ def check_stripped(archive_path: Path) -> None:
                     node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
                 ) or not node.body:
                     continue
-                first = node.body[0]
-                if (
-                    isinstance(first, ast.Expr)
-                    and isinstance(first.value, ast.Constant)
-                    and isinstance(first.value.value, str)
-                ):
-                    raise AssertionError(
-                        "{} ships a docstring on line {}".format(name, first.lineno)
-                    )
+                statements = node.body if isinstance(node, ast.ClassDef) else [node.body[0]]
+                for stmt in statements:
+                    if (
+                        isinstance(stmt, ast.Expr)
+                        and isinstance(stmt.value, ast.Constant)
+                        and isinstance(stmt.value.value, str)
+                    ):
+                        raise AssertionError(
+                            "{} ships a docstring on line {}".format(name, stmt.lineno)
+                        )
         print("stripped        : no comments, no docstrings")
 
 
@@ -225,33 +227,6 @@ def check_loadable(archive_path: Path) -> None:
         print("modules compile : all .py entries")
 
 
-def check_changelog(archive_path: Path) -> None:
-    """The shipped changelog carries exactly one release, and it is the one being shipped.
-
-    Two separate failure modes, both seen for real. The repository file is allowed to accumulate
-    history, but the *artifact* promises one release's notes: v1.6.0 shipped 1.0.0–1.6.0 in
-    28,363 bytes — 29.4% of that artifact — under a header saying the file keeps only the latest
-    version. And a changelog that describes a different version than the metadata does is how a
-    release ends up announcing someone else's changes.
-    """
-    with zipfile.ZipFile(archive_path) as archive:
-        if "CHANGELOG.md" not in archive.namelist():
-            raise AssertionError("CHANGELOG.md is not shipped")
-        text = archive.read("CHANGELOG.md").decode("utf-8")
-        headings = [line for line in text.splitlines() if line.startswith("## ")]
-        assert len(headings) == 1, (
-            "the shipped changelog carries {} release sections, not one: {}".format(
-                len(headings), headings[:4]
-            )
-        )
-        metadata = json.loads(archive.read("mcdreforged.plugin.json").decode("utf-8"))
-        version = metadata.get("version", "")
-        assert headings[0].strip().lstrip("# ").lstrip("v") == version.lstrip("v"), (
-            "the shipped changelog is {} but the plugin version is {}".format(headings[0], version)
-        )
-        print("changelog       : {} only ({} B)".format(headings[0].strip(), len(text.encode("utf-8"))))
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -267,7 +242,6 @@ def main() -> int:
         check_contents(path)
         check_stripped(path)
         check_loadable(path)
-        check_changelog(path)
     else:
         with tempfile.TemporaryDirectory(prefix="muc_artifact_") as folder:
             workdir = Path(folder)
@@ -276,7 +250,6 @@ def main() -> int:
             check_contents(path)
             check_stripped(path)
             check_loadable(path)
-            check_changelog(path)
 
     print()
     print("all artifact checks passed")

@@ -36,8 +36,9 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
+from .digests import digests_of_file
 from .jsonfile import read_json, write_json
 from .report import STATUS_AWAITING_INSTALL, STATUS_UPDATE_AVAILABLE, UpdateEntry
 from .upstream import NotFound, Unauthorised, UpstreamError
@@ -92,8 +93,6 @@ _RESERVED_NAMES = frozenset(
 #: Long enough for real mod file names, short enough to survive every filesystem. The
 #: extension is added on top.
 _MAX_STEM = 120
-
-_CHUNK = 65536
 
 #: Backoff between download attempts: doubling, capped. Short on purpose — a mod jar is a
 #: handful of megabytes and the whole thing is re-verifiable, so there is nothing to be gained
@@ -219,8 +218,7 @@ def resolve_folder(base: Union[str, Path], name: str) -> Tuple[Optional[Path], s
     if not ok:
         return None, reason
 
-    normalised = str(name or "").strip().replace("\\", "/")
-    return Path(base).expanduser() / normalised, ""
+    return Path(base).expanduser() / str(name or "").strip(), ""
 
 
 @dataclass
@@ -289,6 +287,7 @@ class DownloadLedger:
     """
 
     VERSION = 1
+    _MAX_CONSUMED = 200
 
     def __init__(self, path: Optional[Union[str, Path]], logger: Optional[Any] = None) -> None:
         self.path: Optional[Path] = Path(path) if path is not None else None
@@ -297,29 +296,44 @@ class DownloadLedger:
         #: Keys this instance has changed since its last save, and how. ``None`` means "delete
         #: it"; a dict is the record to store. Only these keys are ever written back.
         self._dirty: Dict[str, Optional[Dict[str, Any]]] = {}
+        #: SHA-1 hashes of downloads already installed whose files may still need sweeping if
+        #: an unlink failed (e.g. Windows lock) or a crash left an orphan behind.
+        self._consumed: Set[str] = set()
+        self._consumed_added: Set[str] = set()
+        self._consumed_removed: Set[str] = set()
         self._load()
 
     def _load(self) -> None:
-        self._records = self._read_records()
+        self._records, self._consumed = self._read_state()
 
-    def _read_records(self) -> Dict[str, Dict[str, Any]]:
-        """The usable records currently on disk, or ``{}`` when there are none."""
+    def _read_state(self) -> Tuple[Dict[str, Dict[str, Any]], Set[str]]:
+        """The usable records and consumed hashes currently on disk."""
         if self.path is None or not self.path.is_file():
-            return {}
+            return {}, set()
         data = read_json(self.path)
         if data is None:
             self._debug("download ledger unreadable, starting empty")
-            return {}
+            return {}, set()
         if not isinstance(data, dict) or data.get("version") != self.VERSION:
-            return {}
+            return {}, set()
         records = data.get("mods")
         if not isinstance(records, dict):
-            return {}
+            return {}, set()
         usable: Dict[str, Dict[str, Any]] = {}
         for key, record in records.items():
             if isinstance(record, dict) and _usable_record(record):
                 usable[str(key)] = dict(record)
-        return usable
+        consumed: Set[str] = set()
+        raw_consumed = data.get("consumed")
+        if isinstance(raw_consumed, list):
+            for item in raw_consumed:
+                if isinstance(item, str) and item.strip():
+                    consumed.add(item.strip().lower())
+        return usable, consumed
+
+    def _read_records(self) -> Dict[str, Dict[str, Any]]:
+        """The usable records currently on disk, or ``{}`` when there are none."""
+        return self._read_state()[0]
 
     def _debug(self, message: str) -> None:
         handler = getattr(self.logger, "debug", None) if self.logger else None
@@ -457,6 +471,28 @@ class DownloadLedger:
         self._mark_changed(key, record)
         return True
 
+    def consumed_sha1s(self) -> Set[str]:
+        """SHA-1 digests of installed downloads remembered for orphan sweeping."""
+        return set(self._consumed)
+
+    def mark_consumed(self, sha1: str) -> None:
+        """Remember ``sha1`` as a download this plugin installed whose file may still remain."""
+        digest = (sha1 or "").strip().lower()
+        if not digest:
+            return
+        self._consumed.add(digest)
+        self._consumed_added.add(digest)
+        self._consumed_removed.discard(digest)
+
+    def clear_consumed(self, sha1: str) -> None:
+        """Drop ``sha1`` once its leftover download has been swept."""
+        digest = (sha1 or "").strip().lower()
+        if not digest:
+            return
+        self._consumed.discard(digest)
+        self._consumed_added.discard(digest)
+        self._consumed_removed.add(digest)
+
     def save(self) -> None:
         """Merge this instance's changes into the file and write it back.
 
@@ -467,34 +503,42 @@ class DownloadLedger:
         if self.path is None:
             return
         with _LEDGER_LOCK:
-            merged = self._read_records()
+            if not self._dirty and not self._consumed_added and not self._consumed_removed:
+                return
+            merged, merged_consumed = self._read_state()
             for key, record in self._dirty.items():
                 if record is None:
                     merged.pop(key, None)
                 else:
                     merged[key] = dict(record)
+            merged_consumed.difference_update(self._consumed_removed)
+            merged_consumed.update(self._consumed_added)
+            if len(merged_consumed) > self._MAX_CONSUMED:
+                merged_consumed = set(sorted(merged_consumed)[-self._MAX_CONSUMED:])
             in_memory = self._records
+            in_memory_consumed = self._consumed
             self._records = merged
+            self._consumed = merged_consumed
+            payload: Dict[str, Any] = {"version": self.VERSION, "mods": merged}
+            if merged_consumed:
+                payload["consumed"] = sorted(merged_consumed)
             try:
-                write_json(self.path, {"version": self.VERSION, "mods": merged}, sort_keys=True)
+                write_json(self.path, payload, sort_keys=True)
             except OSError as error:
                 self._records = in_memory
+                self._consumed = in_memory_consumed
                 self._debug("could not write the download ledger: {}".format(error))
                 return
             # Only now are the changes on disk; until this point they are still pending, so a
             # failed write is retried by the next save rather than silently forgotten.
             self._dirty = {}
+            self._consumed_added = set()
+            self._consumed_removed = set()
 
 
 def _sha1_of(path: Path) -> str:
-    digest = hashlib.sha1()
     with open(path, "rb") as handle:
-        while True:
-            block = handle.read(_CHUNK)
-            if not block:
-                break
-            digest.update(block)
-    return digest.hexdigest()
+        return digests_of_file(handle)[0]
 
 
 def _safe_sha1(path: Path) -> str:
@@ -575,7 +619,7 @@ def classify_downloaded(
         # by an earlier version of this plugin (before the ledger existed) or by hand.
         names.append(safe_jar_name(entry.download_filename, entry.fallback_file_name()))
 
-        for name in names:
+        for name in dict.fromkeys(names):
             path = base / name
             # ``_safe_sha1`` rather than a bare call: a jar that cannot be read right now — a
             # share conflict, an ACL, an antivirus scan — means "not the build we wanted", and
@@ -716,11 +760,14 @@ class Downloader:
             return None
 
         recorded = str(record.get("sha1", "")).lower()
+        if not recorded:
+            # No recorded hash means we cannot prove this plugin wrote the file — leave it.
+            return None
         wanted = (entry.download_sha1 or "").lower()
-        if recorded and recorded == wanted:
+        if recorded == wanted:
             # The file on disk is the build we want. Not ours to delete.
             return None
-        if recorded and self._read_hash(path) != recorded:
+        if self._read_hash(path) != recorded:
             # Different content from what we wrote. Someone else's file now — leave it.
             self._log(
                 "debug",
@@ -771,7 +818,7 @@ class Downloader:
             candidates.append(self.options.folder / recorded)
         candidates.extend([plain, suffixed])
 
-        for path in candidates:
+        for path in dict.fromkeys(candidates):
             if path.exists() and self._read_hash(path) == expected:
                 return path, True, ""
 
@@ -856,7 +903,6 @@ class Downloader:
         written = 0
 
         # Same folder as the target, so the final move is a rename and therefore atomic.
-        self._discard(part)
         try:
             with open(part, "wb") as handle:
 
@@ -1032,4 +1078,3 @@ class Downloader:
             installed_file=entry.file_name,
             name=entry.name,
         )
-        self.ledger.save()

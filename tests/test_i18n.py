@@ -306,7 +306,7 @@ def test_make_translator_binds_the_language():
 #: dropped. The last one is what let ``cleanup.notice_confirm`` write ``!!modupdate`` into a
 #: message while ``command=`` was being passed and ignored, so it is checked here rather than left
 #: to a review.
-_TR_CALL_MODULES = ("__init__.py", "report.py")
+_TR_CALL_MODULES = ("__init__.py", "config.py", "report.py", "screens.py")
 
 
 def literal_tr_calls():

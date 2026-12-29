@@ -247,8 +247,11 @@ def _lower_bounds(expression: str) -> List[str]:
         low = interval.group(2).strip()
         return _versions_of(low) if low else []
 
+    # Collapse spaces after comparison operators so ">= 1.21.4 < 1.22" splits into
+    # [">=1.21.4", "<1.22"] rather than treating "1.22" as a bare lower bound.
+    collapsed = re.sub(r"(>=|<=|==|~>|\^>|>|<|=|~|\^)\s+", r"\1", text)
     bounds: List[str] = []
-    for raw in re.split(r"[,\s]+", text):
+    for raw in re.split(r"[,\s]+", collapsed):
         if not raw:
             continue
         if raw.startswith("<"):
@@ -256,14 +259,12 @@ def _lower_bounds(expression: str) -> List[str]:
             # is; either way not what the range was built for.
             continue
         token = raw
-        for operator in (">>=", ">=", "<=", "==", "~>", "^>", "~", "^", ">", "="):
+        for operator in (">=", "==", "~>", "^>", "~", "^", ">", "="):
             if token.startswith(operator):
                 token = token[len(operator):]
                 break
         token = token.strip()
         if not token or token in ("*", "x", "X"):
-            continue
-        if token.startswith("<"):
             continue
         bounds.extend(_versions_of(token))
     return bounds

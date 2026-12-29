@@ -7,8 +7,7 @@ produces useful output instead of a row of "unknown".
 
 What each jar contributes:
 
-* the digests a lookup needs (SHA-1 to search by, SHA-512 to verify with), computed in one
-  pass;
+* the SHA-1 digest a lookup needs, computed in one pass;
 * the mod id, display name and version, which are the only things available for a jar whose
   bytes do **not** exist upstream — the common case for anything built from source or
   re-signed;
@@ -43,6 +42,7 @@ __all__ = [
     "ScanResult",
     "resolve_mods_directory",
     "iter_mod_jars",
+    "list_mod_jars",
     "read_metadata",
     "read_metadata_error",
     "scan_jar",
@@ -270,6 +270,11 @@ def iter_mod_jars(directory: Path) -> Tuple[List[Path], List[str]]:
     return jars, disabled
 
 
+def list_mod_jars(directory: Path) -> Tuple[List[Path], List[str], str]:
+    """Return ``(jars, disabled_names, error)`` in a single directory listing."""
+    return _iter_mod_jars(directory)
+
+
 def directory_error(directory: Path) -> str:
     """Why ``directory`` could not be listed, or an empty string when it could.
 
@@ -449,8 +454,17 @@ def _metadata_from_quilt(data: Dict[str, Any], entry: str) -> ModMetadata:
     mc_range: RangeSpec = None
     if isinstance(depends, list):
         for dependency in depends:
-            if isinstance(dependency, dict) and "minecraft" in dependency:
+            if not isinstance(dependency, dict):
+                continue
+            if "minecraft" in dependency:
                 mc_range = _coerce_range(dependency["minecraft"])
+            elif dependency.get("id") == "minecraft":
+                versions_val = (
+                    dependency["versions"]
+                    if "versions" in dependency
+                    else dependency.get("version")
+                )
+                mc_range = _coerce_range(versions_val)
     elif isinstance(depends, dict):
         mc_range = _coerce_range(depends.get("minecraft"))
     provides = loader_block.get("provides")
@@ -710,38 +724,43 @@ def _read_entry_capped(archive: zipfile.ZipFile, entry: str, limit: int) -> byte
     return b"".join(chunks)
 
 
-def read_metadata(archive: zipfile.ZipFile) -> Optional[ModMetadata]:
-    """Extract mod metadata from an open jar, or ``None`` if nothing recognisable is there.
+def _read_metadata_with_error(
+    archive: zipfile.ZipFile,
+) -> Tuple[Optional[ModMetadata], str]:
+    """Extract mod metadata and any unpack error in one pass (no double decompression)."""
+    try:
+        names = archive.namelist()
+    except (
+        OSError,
+        RuntimeError,
+        NotImplementedError,
+        zipfile.BadZipFile,
+        zlib.error,
+    ) as error:
+        return None, "cannot list the archive contents ({}: {})".format(
+            type(error).__name__, error
+        )
 
-    ``None`` covers two different situations — a valid jar that carries no metadata at all, and
-    a jar whose metadata is *listed* but cannot be unpacked — and the caller has to be able to
-    tell them apart: the first is a library, the second is a broken file worth reporting.
-    :func:`scan_jar` recovers the difference by asking :func:`read_metadata_error` afterwards,
-    which is one extra ``namelist`` and no extra decompression.
-
-    This function does not raise, and the shapes a *zip* can be broken in are the reason it has
-    to say so: an entry with the encryption bit set (``RuntimeError``), a deflate stream that
-    does not decompress (``zlib.error``), a truncated central directory (``BadZipFile``), an
-    entry asking for a compression method the interpreter does not implement
-    (``NotImplementedError``, which is a ``RuntimeError`` and was missing here until a jar used
-    one), and an entry whose declared size is a lie (``BadZipFile`` from
-    :func:`_read_entry_capped`). All of them are "this file cannot be read", which is a fact to
-    report rather than a reason to produce no report at all.
-    """
-    names = archive.namelist()
     available = set(names)
+    first_error = ""
     for entry, loader in MOD_METADATA_ENTRIES:
         if entry not in available:
             continue
         try:
             info = archive.getinfo(entry)
-            if info.file_size > METADATA_SIZE_LIMIT:
-                # A metadata entry that claims to be enormous is not something to unpack, no
-                # matter what its compressed size is: a 20 KiB file can declare 20 MiB and
-                # ``ZipFile.read`` allocates the declared size in one go. This runs once per jar
-                # from the check thread, so an absurd entry is a memory spike that can stall or
-                # kill the server for a file nobody asked it to read.
-                continue
+        except (KeyError, OSError) as error:
+            if not first_error:
+                first_error = "the {} entry cannot be read ({}: {})".format(
+                    entry, type(error).__name__, error
+                )
+            continue
+        if info.file_size > METADATA_SIZE_LIMIT:
+            if not first_error:
+                first_error = "{} declares {} bytes, over the {} byte limit".format(
+                    entry, info.file_size, METADATA_SIZE_LIMIT
+                )
+            continue
+        try:
             raw = _read_entry_capped(archive, entry, METADATA_SIZE_LIMIT).decode(
                 "utf-8", errors="replace"
             )
@@ -752,14 +771,11 @@ def read_metadata(archive: zipfile.ZipFile) -> Optional[ModMetadata]:
             NotImplementedError,
             zipfile.BadZipFile,
             zlib.error,
-        ):
-            # ``RuntimeError`` is what ``zipfile`` raises for an entry whose encryption bit is
-            # set, and ``NotImplementedError`` (a ``RuntimeError`` subclass) is a compression
-            # method the interpreter does not implement; both are listed explicitly so the
-            # contract does not depend on that inheritance. ``zlib.error`` is a corrupt deflate
-            # stream — which is exactly what a jar copied while the download was still running
-            # looks like — and ``BadZipFile`` covers a truncated archive and the over-long entry
-            # caught by :func:`_read_entry_capped`.
+        ) as error:
+            if not first_error:
+                first_error = "{} cannot be unpacked ({}: {})".format(
+                    entry, type(error).__name__, error
+                )
             continue
 
         metadata: Optional[ModMetadata] = None
@@ -783,8 +799,14 @@ def read_metadata(archive: zipfile.ZipFile) -> Optional[ModMetadata]:
             if "${" in metadata.version or "{{" in metadata.version:
                 metadata.version = ""
             metadata.bundled_jars = _count_nested_jars(names)
-            return metadata
-    return None
+            return metadata, ""
+    return None, first_error
+
+
+def read_metadata(archive: zipfile.ZipFile) -> Optional[ModMetadata]:
+    """Extract mod metadata from an open jar, or ``None`` if nothing recognisable is there."""
+    metadata, _error = _read_metadata_with_error(archive)
+    return metadata
 
 
 def read_metadata_error(archive: zipfile.ZipFile) -> str:
@@ -870,15 +892,9 @@ def scan_jar(path: Path, hashes: bool = True) -> ScannedMod:
 
     try:
         with zipfile.ZipFile(mod.path) as archive:
-            mod.metadata = read_metadata(archive)
-            if mod.metadata is None:
-                # ``None`` is also what a valid jar with no metadata looks like, so ask why
-                # before calling it either way. A jar whose ``fabric.mod.json`` is *there* and
-                # unreadable is a broken file, and saying so is the difference between an admin
-                # replacing it and an admin wondering why a mod silently does nothing.
-                failure = read_metadata_error(archive)
-                if failure:
-                    mod.error = "unreadable metadata ({})".format(failure)
+            mod.metadata, failure = _read_metadata_with_error(archive)
+            if mod.metadata is None and failure:
+                mod.error = "unreadable metadata ({})".format(failure)
     except (OSError, RuntimeError, zipfile.BadZipFile, zlib.error) as error:
         mod.error = "not a readable jar ({}: {})".format(type(error).__name__, error)
         return mod

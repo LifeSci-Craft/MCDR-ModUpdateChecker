@@ -53,7 +53,6 @@ time (its ``__all__`` lists far more than the entry layer imports); and each mod
 to be re-exported from here, because the tests patch these names on the package.
 """
 
-import json
 import os
 import threading
 import time
@@ -61,16 +60,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import (
     Any,
-    ClassVar,
     Dict,
     Iterable,
     List,
-    NamedTuple,
     Optional,
     Sequence,
     Set,
     Tuple,
-    Type,
 )
 
 from mcdreforged.api.all import (
@@ -83,17 +79,56 @@ from mcdreforged.api.all import (
     RText,
     RTextBase,
     RTextList,
-    Serializable,
 )
 
 from . import i18n
-from .jsonfile import read_json, write_json, write_text
-from .checker import USER_AGENT, CheckOptions, Checker
-from .installer import (
-    STATUS_INSTALLED as INSTALL_INSTALLED,
-    InstallOptions,
-    install_pending,
-    pending_records,
+from .checker import CheckOptions, Checker
+from .cleanup import Backup, expired, list_backups, remove_backups, total_bytes
+from .config import (
+    ALL_TARGET,
+    AMBIGUOUS_NAMES,
+    BULK_PLAN_ROWS,
+    CACHE_FILE_NAME,
+    CLEANUP_PLAN_ROWS,
+    CONFIG_FILE_NAME,
+    CONFIRM_TIMEOUT_SECONDS,
+    DOWNLOAD_LEDGER_FILE_NAME,
+    DOWNLOAD_LOG_LIMIT,
+    INSTALL_REPORT_FILE_NAME,
+    NOTIFY_MAX_UPDATES,
+    REPORT_FILE_NAME,
+    REPORT_TEXT_FILE_NAME,
+    ROOT_LITERALS,
+    CacheConfig,
+    CheckConfig,
+    CleanupConfig,
+    Config,
+    DownloadConfig,
+    ModrinthConfig,
+    NetworkConfig,
+    ReportConfig,
+    ServerConfig,
+    SourcesConfig,
+    _LEGACY_FLAT_OPTIONS,
+    _NUMERIC_RANGES,
+    _Grouped,
+    _check_options,
+    _config_path,
+    _download_rate_limiter,
+    _file_leaf_paths,
+    _first_bad_option,
+    _leaf_paths,
+    _load_previous_report,
+    _make_http_client,
+    _precheck_config,
+    _report_still_applies,
+    _working_directory,
+    clamp_and_report as _config_clamp_and_report,
+    load_config as _config_load_config,
+    manual_map_path as _config_manual_map_path,
+    report_config_file_state as _config_report_file_state,
+    resolve_download_folder,
+    warn_about_flat_legacy_options as _config_warn_legacy,
 )
 from .downloads import (
     STATUS_ALREADY_PRESENT,
@@ -106,20 +141,24 @@ from .downloads import (
     Downloader,
     classify_downloaded,
     entry_key,
-    resolve_folder as resolve_download_folder_path,
     safe_jar_name,
 )
+from .installer import (
+    STATUS_INSTALLED as INSTALL_INSTALLED,
+    InstallOptions,
+    install_pending,
+    pending_records,
+)
+from .jsonfile import read_json, write_json, write_text
+from .projectmap import ProjectMap, resolve_map_file
 from .report import (
     ALL_STATUSES,
     CHAT_PAGE_LINES,
-    ELLIPSIS,
-    MATCHED_BY_NOTEWORTHY,
     ROW_FIELD_BODY,
     ROW_FIELD_MARK,
     ROW_FIELD_NAME,
     ROW_FIELD_NOTE,
     ROW_FIELD_NUMBER,
-    QUARTERS_PER_LETTER,
     STATUS_AWAITING_INSTALL,
     STATUS_ERROR,
     STATUS_LOCAL_AHEAD,
@@ -127,448 +166,127 @@ from .report import (
     STATUS_OLD_BACKUP,
     STATUS_UP_TO_DATE,
     STATUS_UPDATE_AVAILABLE,
-    VERSION_ARROW,
-    VERSION_CURRENT,
-    VERSION_NEW,
-    VERSION_OLD,
-    VERSION_PLAIN,
-    VERSION_UPSTREAM,
     Report,
     SummarySection,
     UpdateEntry,
     action_row,
-    chat_row_fields,
-    display_width,
     entry_detail_rows,
     entry_line_text,
-    has_version_label,
-    index_row_fields,
+    format_size as _format_size,
     render_full,
     render_index,
-    render_pager,
     render_summary,
     reset_cell_width_cache,
     summarise,
     text_quarters,
-    version_summary,
 )
-from .cleanup import Backup, expired, list_backups, remove_backups, total_bytes
-from .report import format_size as _format_size
-from .upstream import HttpClient, RateLimiter
-from .projectmap import MAP_FILE_NAME, ProjectMap, resolve_map_file
 from .scanner import (
     ScanResult,
-    directory_error,
-    iter_mod_jars,
+    directory_error as _scanner_directory_error,
+    iter_mod_jars as _scanner_iter_mod_jars,
+    list_mod_jars,
     resolve_mods_directory,
     scan_mods,
 )
+from .screens import (
+    _FALLBACK_TITLE,
+    _NOTICE_COLOURS,
+    _ROW_FIELD_COLOURS,
+    _STATUS_COLOURS,
+    _TITLE_BAR_MIN,
+    _TITLE_WIDTH,
+    _VERSION_COLOURS,
+    Notice,
+    _field,
+    _fit_rule_caption,
+    _help_line,
+    _list_command,
+    _pager_button,
+    _plugin_title,
+    _reply_lines,
+    _row_field_colour,
+    _status_colour,
+    _title_bar_metrics,
+    _title_line,
+    backup_line as _screens_backup_line,
+    confirm_ask as _screens_confirm_ask,
+    context_field as _screens_context_field,
+    detail_link as _screens_detail_link,
+    entry_row as _screens_entry_row,
+    facts_hover as _screens_facts_hover,
+    install_summary_lines as _screens_install_summary_lines,
+    list_filter_hover as _screens_list_filter_hover,
+    notification_lines as _screens_notification_lines,
+    pager_row as _screens_pager_row,
+    reason_text as _screens_reason_text,
+    rows_rule_hint as _screens_rows_rule_hint,
+    rule_line as _screens_rule_line,
+    status_hover as _screens_status_hover,
+    version_hover as _screens_version_hover,
+)
 from .serverinfo import detect as detect_server_context
+from .upstream import HttpClient
+
+directory_error = _scanner_directory_error
+iter_mod_jars = _scanner_iter_mod_jars
+
+# Re-exported symbols from sibling entry modules (used by tests & callers).
+_REEXPORTS = (
+    CheckOptions,
+    RTextBase,
+    CacheConfig,
+    CheckConfig,
+    CleanupConfig,
+    DownloadConfig,
+    ModrinthConfig,
+    NetworkConfig,
+    ReportConfig,
+    ServerConfig,
+    SourcesConfig,
+    _Grouped,
+    _LEGACY_FLAT_OPTIONS,
+    _NUMERIC_RANGES,
+    _FALLBACK_TITLE,
+    _TITLE_BAR_MIN,
+    _TITLE_WIDTH,
+    _ROW_FIELD_COLOURS,
+    _STATUS_COLOURS,
+    _VERSION_COLOURS,
+    _file_leaf_paths,
+    _first_bad_option,
+    _leaf_paths,
+    _precheck_config,
+    _download_rate_limiter,
+    _list_command,
+    _pager_button,
+    _plugin_title,
+    _row_field_colour,
+    _title_bar_metrics,
+    _fit_rule_caption,
+    BULK_PLAN_ROWS,
+    CLEANUP_PLAN_ROWS,
+    CONFIRM_TIMEOUT_SECONDS,
+    NOTIFY_MAX_UPDATES,
+    STATUS_LOCAL_AHEAD,
+    STATUS_UP_TO_DATE,
+    STATUS_ERROR,
+    STATUS_NO_COMPATIBLE_BUILD,
+    ROW_FIELD_BODY,
+    ROW_FIELD_MARK,
+    ROW_FIELD_NAME,
+    ROW_FIELD_NOTE,
+    ROW_FIELD_NUMBER,
+)
 
 # --------------------------------------------------------------------------------------
-# Constants, and the shape of the config file
+# Deletion kinds
 # --------------------------------------------------------------------------------------
 
-CONFIG_FILE_NAME = "config.json"
-REPORT_FILE_NAME = "last_report.json"
-REPORT_TEXT_FILE_NAME = "last_report.txt"
-CACHE_FILE_NAME = "resolve-cache.json"
-#: Which downloaded file belongs to which mod. Kept next to the other state rather than inside
-#: the download folder, so that folder stays nothing but jars.
-DOWNLOAD_LEDGER_FILE_NAME = "download-manifest.json"
-
-#: What the last stop installed. Read at the next startup so the admin is told what changed
-#: under their feet while the server was down, and kept until an admin has been told in game.
-INSTALL_REPORT_FILE_NAME = "last-install.json"
-
-#: Both spellings are registered so an admin does not have to guess which one is canonical.
-ROOT_LITERALS = ("!!modupdate", "!!muc")
-
-#: Used for the title bar when the plugin metadata cannot be read.
-_FALLBACK_TITLE = "Mod Update Checker"
-
-#: Width the help and status title bars aim to fill. Roughly one line of the vanilla chat
-#: window at the default font size; going wider wraps, which looks worse than a short bar.
-_TITLE_WIDTH = 53
-#: Fewest ``=`` the bar draws on either side, however long the plugin name gets.
-#:
-#: This is a floor for *drawing*, not a limit on the caption: the closing rule below shows a
-#: hint, and when that hint is too wide for the bar the caption is what gets cut. The ``3``
-#: itself is not arbitrary — with the captions shipped today, the English hint is 42 columns
-#: and removing the two sides' three ``=`` plus the two pairs of spaces lands exactly on the
-#: title bar's width; ``4`` would push the line two columns past it. That is where the number
-#: comes from, not a rule that 3 is always enough.
-_TITLE_BAR_MIN = 3
-
-#: Cap on how many mods a one-shot notification lists.
-#:
-#: Smaller than a command reply's page budget on purpose: a notification arrives unasked, in
-#: the middle of whatever the player was doing, and half a screen of chat nobody requested is
-#: worse than a short message that names the command to run. The listing is one command away.
-NOTIFY_MAX_UPDATES = 6
-#: How many download outcomes to print individually before summarising the rest. The download
-#: folder is for a human to look at, so the lines are worth printing — but not two hundred
-#: of them on a big modpack.
-DOWNLOAD_LOG_LIMIT = 20
-
-#: How long a ``!!muc confirm`` stays valid, in seconds.
-#:
-#: The two-step form exists because both actions write something that is awkward to undo: one
-#: spends bandwidth, the other plans a change to ``mods/`` that happens at a moment the admin
-#: will not be watching. A confirmation is what turns "the number I typed was the one I meant"
-#: into a decision the admin made twice. The window then has to close, or a stray
-#: ``!!muc confirm`` typed days later would act on a plan nobody remembers making.
-CONFIRM_TIMEOUT_SECONDS = 120
-
-#: The word ``!!muc download`` and ``!!muc install`` take instead of a mod: ``all``.
-#:
-#: A reserved word rather than a lookup, deliberately — it has to mean the whole list even on
-#: a server that happens to ship a mod named "all". Such a mod is still reachable by its
-#: number, and a number is what the listing offers anyway.
-ALL_TARGET = "all"
-
-#: How many mods a bulk plan lists by name before collapsing the rest into "and N more".
-#:
-#: The plan exists so the admin can see what they are about to approve; a forty-mod server
-#: cannot show forty rows without pushing the question off the screen, and a number plus the
-#: count is enough to decide with.
-BULK_PLAN_ROWS = 8
-
-#: 清理计划最多列几行，其余折成计数。理由同 ``BULK_PLAN_ROWS``。
-CLEANUP_PLAN_ROWS = 8
-
-#: 待确认的删除操作有哪几种。名字写清楚是因为它们只差一点：
-#: ``delete`` 一个文件、``delete_expired`` 全部过期的（``cleanup``）、``delete_all`` 全部。
-#: 确认时必须按 **同一个** kind 重新推导集合——用错了就等于让管理员批准一个他没见过的集合。
 _KIND_DELETE = "delete"
 _KIND_DELETE_EXPIRED = "delete_expired"
 _KIND_DELETE_ALL = "delete_all"
-
-#: 每一种「一次删一批」的操作。确认门禁、重列计划的提示语都按这张表走。
 _BULK_DELETE_KINDS = (_KIND_DELETE_EXPIRED, _KIND_DELETE_ALL)
 _DELETE_KINDS = (_KIND_DELETE,) + _BULK_DELETE_KINDS
-
-#: How many of an ambiguous handle's candidates are named — in the sentence, and as buttons.
-#:
-#: A handle that matches thirty mods is a handle that did not narrow anything down, and thirty
-#: buttons is not a completion list, it is a wall. The count in the sentence still says how
-#: many there were, so the reader knows the list was cut.
-AMBIGUOUS_NAMES = 6
-
-
-class Notice(NamedTuple):
-    """One line of an in-game message: the text, and what the line is *for*.
-
-    The role decides the colour, and it is decided where the sentence is built — never guessed
-    from the text in the delivery layer. That was the lesson of v1.3.0's screens: colouring by
-    "does this line contain an arrow" coloured a line by what it happened to contain rather
-    than by what it meant, and made the same mod two colours on two screens. The roles are the
-    same vocabulary the screens use, so the two stay one system:
-
-    * ``heading`` — a section heading: white;
-    * ``action``  — a row that needs somebody to do something: yellow;
-    * ``done``    — a row about something already finished: gray, like the screens' rows that
-      need nothing;
-    * ``hint``    — a footnote or a command to type: gray.
-    """
-
-    text: str
-    role: str
-
-
-#: Role → colour. An unknown role falls back to yellow, which is loud rather than invisible.
-_NOTICE_COLOURS = {
-    "heading": RColor.white,
-    "action": RColor.yellow,
-    "done": RColor.gray,
-    "hint": RColor.gray,
-    # 「有更新」与「有问题」用与列表行同一套颜色：blue = 有得更新（含已下载待安装），
-    # red = 要人看一眼（无适配、跳过、出错）。
-    "update": RColor.blue,
-    "blocked": RColor.red,
-}
-
-
-class _Grouped(Serializable):
-    """A config section whose subsections are rebuilt on every construction.
-
-    MCDR materialises a nested default with ``copy.copy``, which is shallow: two ``Config``
-    objects would *share the contents* of every nested list, and appending to one would change
-    the other — and the class attribute, and therefore every config built afterwards. A
-    section that owns a list has to therefore build it again per instance.
-
-    ``_NESTED`` names the subsections to rebuild. Nothing else needs to be listed: a scalar or
-    a list declared directly on a class is already copied field-by-field.
-    """
-
-    #: Field name -> the class to construct for it.
-    _NESTED: ClassVar[Dict[str, Type[Serializable]]] = {}
-
-    def __init__(self) -> None:
-        super().__init__()
-        for name, section in type(self)._NESTED.items():
-            setattr(self, name, section())
-
-
-class ServerConfig(_Grouped):
-    """What to look at: which folder, for which loader and game version."""
-
-    mods_directory: str = ""
-    """mods 目录。留空 = 服务端工作目录下的 ``mods``。相对路径按服务端目录解析。"""
-
-    loader: str = "fabric"
-    """要过滤的加载器：fabric / quilt / neoforge / forge。"""
-
-    mc_version: str = "auto"
-    """Minecraft 版本。``auto`` = 从服务端输出、日志、Mod 元数据依次推断。"""
-
-
-class CheckConfig(_Grouped):
-    """When a check runs, and what counts as an update."""
-
-    on_server_start: bool = True
-    """服务端启动完成后自动检查一次，结果写进控制台日志。"""
-
-    start_delay_seconds: int = 60
-    """开服后延迟多少秒再检查，避免和 Mod 加载抢资源。"""
-
-    interval_hours: int = 0
-    """定时检查间隔（小时）。``0`` = 关闭定时检查。"""
-
-    include_beta: bool = False
-    """是否把 beta 版本也算作「可用更新」。默认只认正式版。"""
-
-    include_alpha: bool = False
-    """是否把 alpha 版本也算作「可用更新」。"""
-
-    ignored_mods: List[str] = []
-    """**完全不做更新检测**的 Mod。可填 mod id、jar 文件名，或去掉 ``.jar`` 的文件名，
-    不区分大小写，忽略空格与符号（``Fabric-API`` 与 ``fabricapi`` 等价）。
-
-    适合：自己写的 Mod、打算长期固定在某个版本的 Mod、明确不需要更新提醒的 Mod。
-    被列出的 Mod **不会产生任何网络查询**，也不会出现在「有更新」或「已下载」列表里；
-    报告中仅标注为「已忽略」，便于你确认配置确实生效了。"""
-
-
-class ReportConfig(_Grouped):
-    """How a result reaches you. The checks below never change what is scanned."""
-
-    updates_only: bool = True
-    """自动检查时只在「有需要处理的项」时才输出完整提醒，否则只留一行。"""
-
-    on_admin_join: bool = True
-    """管理员上线时把结果单独发给他（必要时先查一次）。"""
-
-    admin_permission: int = 3
-    """多少权限等级算「管理员」，即上面那条通知的收件人。MCDR 等级 3 = admin，2 = helper。"""
-
-    reuse_report_minutes: int = 1440
-    """管理员上线时，多久以内的上次检查结果可以直接复用而不重新查。
-
-    ``0`` = 每次都重新检查。默认 24 小时：一位管理员上线时想要的是**立刻看到结论**，而不是等一次
-    完整扫描；而且几个管理员接连上线时，这个窗口能避免反复打接口。"""
-
-    in_game: bool = False
-    """发现更新时，是否在游戏内**广播**给在线管理员。默认关闭，避免打扰玩家。"""
-
-    in_game_permission: int = 3
-    """游戏内广播的最低 MCDR 权限等级。
-
-    与上面的 ``admin_permission`` 是**两件事**：那个决定「谁算管理员」，这个决定「谁能收到广播」。
-    分开是因为一个服可以既想让管理员上线时收到结果，又不想让广播打扰到所有人。"""
-
-    write_file: bool = True
-    """把每次检查的结果写成 JSON / 文本文件，便于外部脚本或事后排查。"""
-
-
-class ModrinthConfig(_Grouped):
-    enabled: bool = True
-    """是否查询 Modrinth。"""
-
-    api_base: str = ""
-    """API 地址。留空 = 官方 ``https://api.modrinth.com/v2``；可改成镜像。"""
-
-
-class SourcesConfig(_Grouped):
-    """Where updates are looked up."""
-
-    _NESTED: ClassVar[Dict[str, Type[Serializable]]] = {"modrinth": ModrinthConfig}
-
-    modrinth: ModrinthConfig = ModrinthConfig()
-
-    manual_map: str = MAP_FILE_NAME
-    """自己写的「哪个 jar 对应哪个项目」清单的文件名，放在插件数据文件夹里。
-
-    用来解决「自己编译、重新打包或改签名的 Mod 查不到」这个已知限制：哈希对不上、名称也猜不中，
-    这类 jar 本来只能报 ``unresolved``。在这里写下它们的归属，就不需要再猜。
-
-    填**文件名，不是路径**（如 ``project-map.json``）——与 ``download.folder_name`` 同样的理由，
-    这样它无论如何配置都只会在插件数据文件夹里，不会读到别处去。填 ``""`` 即关闭。
-
-    这个文件**只读不写**，格式见 README。改完直接 ``!!modupdate reload`` 或等下次检查即可生效。"""
-
-
-class CleanupConfig(_Grouped):
-    """The other optional half: what to do about the ``.old`` backups left in ``mods/``.
-
-    Separate from ``download`` on purpose. That section answers "shall the plugin fetch and
-    install newer builds"; this one answers "shall it tell me about the files the last install
-    left behind, and may it remove them". A server can very reasonably want the first and not
-    the second, and the second is the only one that ever deletes anything.
-
-    Two switches, and the order matters: :attr:`allow_delete` is the one that decides whether
-    anything may be removed at all, and :attr:`enabled` — the reminder — sits behind it, because
-    a reminder whose next step is refused is just noise.
-    """
-
-    allow_delete: bool = False
-    """是否允许删除类指令真的删东西（``!!muc delete`` / ``!!muc cleanup`` / 确认它们）。
-
-    **默认关闭，而且关着的时候插件不会删除 ``mods/`` 里的任何文件。**
-
-    关着的时候这两条指令**仍然存在**，但只会告诉你这个选项关着、以及去哪里打开——空着的
-    回绝读起来像 bug，而这里必须让人一眼看出「不是坏了，是有个开关没开」。详情页里那个
-    ``[删除此备份]`` 也会相应地变成一行说明，而不是一个点下去只会报错的按钮。
-
-    它**同时是 ``enabled`` 的前置开关**：这个关着时，到期提醒也不会出现——提醒的下一步
-    （``!!muc confirm``）在那种状态下必然被拒绝，说一句做不到的话就是废话。"""
-
-    enabled: bool = False
-    """是否主动提醒清理已过期的备份。**默认关闭，而且要先打开 ``allow_delete``。**
-
-    关着的时候插件仍然**看得见**这些文件：它们照样出现在 ``!!muc list``、可以用
-    ``!!muc list old_backup`` 筛选、``!!muc status`` 也会报个数。这个开关只决定插件会不会
-    自己开口提醒你——和 ``download`` 的分工一样：自动行为要开关，手动命令不要。"""
-
-    max_age_days: int = 30
-    """备份存在多少天之后算「过期」。``0`` = 任何备份都立刻算过期。
-
-    年龄取自文件的修改时间，而插件在**创建备份的那一刻**会把这个时间戳刷新成当下——
-    否则改名会保留原 jar 的时间戳，每个备份看起来都比实际老得多。"""
-
-
-class DownloadConfig(_Grouped):
-    """The optional half: fetching newer builds into the plugin's own folder.
-
-    Off by default, and it never writes to ``mods/`` — see the README.
-    """
-
-    enabled: bool = False
-    """发现更新时，自动把新版本从 Modrinth 下载到插件数据文件夹的子文件夹里。
-
-    只是**下载**，不会装进 ``mods/``——把没看过的 jar 直接塞进运行中的服务端，正是本插件
-    想避免的事。下载下来的文件由你自行检查后手动替换。"""
-
-    folder_name: str = "downloads"
-    """下载到哪个子文件夹。这里填的是**单个文件夹名，不是路径**（如 ``downloads``）。
-
-    刻意不允许填路径：这样无论如何配置都不可能写到插件数据文件夹之外，也就不可能被配置成
-    直接写进 ``server/mods``。"""
-
-    max_size_mb: int = 128
-    """单个文件的大小上限（MB）。超过就跳过并说明原因。"""
-
-    install_on_stop: bool = False
-    """服务端停止后，把已下载的新版本装进 ``mods/``，旧 jar 改名为 ``<原名>.old`` 保留。
-
-    **默认关闭，而且这是本插件唯一会改动 ``mods/`` 的功能。** 开启后：
-
-    * 只在**服务端已经停止**之后动手（不会在运行中替换 jar）；
-    * 只处理**插件自己下载过**的文件（清单里记着的那几个），手动放进 mods/ 的东西一概不碰；
-    * 旧 jar **只改名、不删除**——更新出问题时改回名字就能回退；
-    * 安装前校验哈希，对不上就不装；
-    * 目标文件名已被占用时**跳过并说明**，绝不覆盖任何文件。
-
-    ``mods/`` 里那个 jar 的文件名会被保留为「你的中括号备注 + 上游发布的文件名」，
-    例如 ``[锂-性能优化]Lithium.jar`` 更新后会变成 ``[锂-性能优化]lithium-fabric-0.15.0.jar``。
-
-    它**不依赖上面的 ``enabled``**：那只管「要不要去抓新的」，这只管「抓下来的要不要装」。"""
-
-    retries: int = 3
-    """下载失败后**额外**重试几次。总尝试次数 = 1 + 该值（默认 3 → 最多尝试 4 次）。
-
-    与 ``network.retries`` 同一套语义。会重试的：传输中断、5xx、空响应、超过大小限制、哈希不符
-    （传输过程中被损坏是哈希不符最常见的原因，重试是标准做法）。不会重试的：404、401/403
-    （文件不在或没权限，重试改变不了结果，反复打一个 403 只会招来封禁）、本地写盘失败。
-    设为 ``0`` 即不重试。"""
-
-
-class CacheConfig(_Grouped):
-    enabled: bool = True
-    """缓存「某个哈希属于哪个项目」，避免每次开服重复解析。"""
-
-    ttl_hours: int = 24
-    """识别缓存的有效期（小时）。``0`` = 永不过期；要彻底关闭请用 ``enabled``。"""
-
-
-class NetworkConfig(_Grouped):
-    """HTTP tuning. The defaults are deliberately conservative."""
-
-    _NESTED: ClassVar[Dict[str, Type[Serializable]]] = {"cache": CacheConfig}
-
-    timeout_seconds: int = 20
-    """单次 HTTP 请求超时（秒）。"""
-
-    retries: int = 3
-    """单次查询失败重试次数（含 429 限流与网络错误）。"""
-
-    concurrent_requests: int = 4
-    """并发请求数。调大更快也更容易触发上游限流。"""
-
-    requests_per_minute: int = 240
-    """自限速：每分钟最多多少次请求。Modrinth 官方上限是 300，留出余量。"""
-
-    cache: CacheConfig = CacheConfig()
-
-
-class Config(_Grouped):
-    """The plugin's config file.
-
-    Deliberately shallow at the top: the three settings almost everybody touches — on/off,
-    language, and who may run the command — sit at the root, and everything else is grouped by
-    the feature it belongs to. ``check`` and ``download`` in particular are separate sections,
-    because they are separate decisions: what to look for, and whether to fetch it.
-    """
-
-    _NESTED: ClassVar[Dict[str, Type[Serializable]]] = {
-        "server": ServerConfig,
-        "check": CheckConfig,
-        "report": ReportConfig,
-        "sources": SourcesConfig,
-        "download": DownloadConfig,
-        "cleanup": CleanupConfig,
-        "network": NetworkConfig,
-    }
-
-    enabled: bool = True
-    """总开关。关掉后只保留命令，不做任何自动检查。"""
-
-    language: str = i18n.AUTO
-    """消息语言。``auto`` = 跟随 MCDR 的 language 设置；也可写 zh_cn / en_us。"""
-
-    command_permission_level: int = 3
-    """执行 ``!!modupdate`` 所需的最低 MCDR 权限等级。"""
-
-    server: ServerConfig = ServerConfig()
-    """扫描对象：目录、加载器、游戏版本。"""
-
-    check: CheckConfig = CheckConfig()
-    """更新检测：什么时候查、什么算更新、哪些 Mod 不查。"""
-
-    report: ReportConfig = ReportConfig()
-    """结果怎么送到你手上：控制台、报告文件、游戏内通知。"""
-
-    sources: SourcesConfig = SourcesConfig()
-    """去哪里查更新（目前只有 Modrinth）。"""
-
-    download: DownloadConfig = DownloadConfig()
-    """可选：把新版本下载到插件自己的文件夹（默认关闭，且从不写入 mods/）。"""
-
-    cleanup: CleanupConfig = CleanupConfig()
-    """可选：清理安装时留下的 ``.old`` 备份（默认关闭，只提醒不自动删）。"""
-
-    network: NetworkConfig = NetworkConfig()
-    """HTTP 超时、重试、并发与限速、识别缓存。"""
 
 
 # --------------------------------------------------------------------------------------
@@ -589,6 +307,7 @@ _translator = None
 _server: Optional[PluginServerInterface] = None
 _last_report: Optional[Report] = None
 _online_players: Set[str] = set()
+_online_players_lock = threading.Lock()
 _check_lock = threading.Lock()
 _stop_event = threading.Event()
 _scheduler_thread: Optional[threading.Thread] = None
@@ -629,99 +348,14 @@ def tr(key: str, **kwargs: Any) -> str:
 
 
 # --------------------------------------------------------------------------------------
-# Configuration
+# Configuration wrappers (schema and helpers live in ``config.py``)
 # --------------------------------------------------------------------------------------
-
-
-def _config_path(server: PluginServerInterface) -> str:
-    return os.path.join(server.get_data_folder(), CONFIG_FILE_NAME)
-
-
-#: Where each option used to live, before the config was grouped into sections. Kept so an
-#: admin who already had a config file can be told what happened to it, rather than watching
-#: their settings quietly revert.
-#:
-#: This matters because MCDR says nothing about keys it does not recognise: it accepts them,
-#: loads the defaults for everything else, and rewrites the file without them. From the
-#: outside that is indistinguishable from the config having been reset for no reason.
-_LEGACY_FLAT_OPTIONS: Dict[str, str] = {
-    "mods_directory": "server.mods_directory",
-    "loader": "server.loader",
-    "mc_version": "server.mc_version",
-    "check_on_server_start": "check.on_server_start",
-    "start_check_delay_seconds": "check.start_delay_seconds",
-    "check_interval_hours": "check.interval_hours",
-    "include_beta": "check.include_beta",
-    "include_alpha": "check.include_alpha",
-    "ignored_mods": "check.ignored_mods",
-    "notify_on_updates_only": "report.updates_only",
-    "check_on_admin_join": "report.on_admin_join",
-    "admin_join_permission": "report.admin_permission",
-    "admin_join_max_report_age_minutes": "report.reuse_report_minutes",
-    "notify_in_game": "report.in_game",
-    "notify_in_game_permission": "report.in_game_permission",
-    "write_report_file": "report.write_file",
-    "use_modrinth": "sources.modrinth.enabled",
-    "modrinth_api_base": "sources.modrinth.api_base",
-    "download_updates": "download.enabled",
-    "download_folder_name": "download.folder_name",
-    "download_max_size_mb": "download.max_size_mb",
-    "download_retries": "download.retries",
-    "http_timeout_seconds": "network.timeout_seconds",
-    "http_retries": "network.retries",
-    "concurrent_requests": "network.concurrent_requests",
-    "requests_per_minute": "network.requests_per_minute",
-    "use_resolve_cache": "network.cache.enabled",
-    "resolve_cache_ttl_hours": "network.cache.ttl_hours",
-}
 
 
 def _warn_about_flat_legacy_options(
     server: PluginServerInterface, raw: Dict[str, Any]
 ) -> bool:
-    """Say so if the file still uses the old flat option names.
-
-    Only a warning: the file is left alone and MCDR regenerates it in the new shape, so the
-    plugin still starts. The point is that the admin is told which options moved where, instead
-    of finding that their settings appear to have been forgotten.
-
-    Returns whether it warned, so the caller can stay quiet about the same rebuild — this
-    message already names every option that moved, and repeating it as a list of added keys
-    would be the same news twice.
-    """
-    found = [name for name in _LEGACY_FLAT_OPTIONS if name in raw]
-    if not found:
-        return False
-    moves = ", ".join(
-        "{} -> {}".format(name, _LEGACY_FLAT_OPTIONS[name]) for name in sorted(found)
-    )
-    server.logger.warning(tr("console.config_flat_legacy", count=len(found), moves=moves))
-    return True
-
-
-def _leaf_paths(node: Any, prefix: str = "") -> List[str]:
-    """Every scalar in a config dict, as a ``section.option`` dotted path.
-
-    Walked rather than described, because "is this file complete" has to be answerable two
-    levels down: ``download.install_on_stop`` sits inside a section, and a check that only
-    looked at the root would call such a file complete.
-    """
-    paths: List[str] = []
-    if not isinstance(node, dict):
-        return paths
-    for key, value in node.items():
-        path = "{}.{}".format(prefix, key) if prefix else str(key)
-        if isinstance(value, dict):
-            paths.extend(_leaf_paths(value, path))
-        else:
-            paths.append(path)
-    return paths
-
-
-def _file_leaf_paths(path: str) -> Optional[List[str]]:
-    """The same, read from a file: ``None`` when nothing readable is there."""
-    data = read_json(path)
-    return _leaf_paths(data) if isinstance(data, dict) else None
+    return _config_warn_legacy(server, raw, tr)
 
 
 def _report_config_file_state(
@@ -732,297 +366,17 @@ def _report_config_file_state(
     leaves_before: Optional[List[str]],
     legacy_rebuilt: bool,
 ) -> None:
-    """One line about the file itself — created, completed, or refusing to change.
-
-    MCDR heals this file silently: options the file does not have are filled in from the class
-    defaults and the whole file is written back, with nothing said about it. Silent is the
-    wrong default, and this is the case that proves it — a user's file predated
-    ``download.install_on_stop``, so the option was not in it. It was *supposed* to appear on
-    the next load, and nothing anywhere said whether it had; the user reinstalled the plugin,
-    looked again, and still could not find it. Whether a file was brought up to date is not a
-    question an admin should have to answer by reading source.
-
-    Three outcomes are worth a line, and the rest of the time there is nothing to say:
-
-    * there was no file and one has just been created — say where it is;
-    * the file was missing options and now has them — name them;
-    * the file is still missing options after the load — a warning, because that is not
-      supposed to happen, and the path plus the names are the two facts needed to find out why.
-    """
-    after = _file_leaf_paths(path)
-    if not existed_before:
-        if after is not None:
-            server.logger.info(tr("console.config_created", path=path, count=len(after)))
-        return
-    if legacy_rebuilt:
-        return  # the flat-legacy warning already described this rebuild, option by option
-    if leaves_before is None or after is None:
-        return
-    added = sorted(set(after) - set(leaves_before))
-    if added:
-        server.logger.info(
-            tr(
-                "console.config_completed",
-                count=len(added),
-                names=", ".join(added[:8]),
-                path=path,
-            )
-        )
-        return
-    missing = sorted(set(_leaf_paths(config.serialize())) - set(after))
-    if missing:
-        server.logger.warning(
-            tr(
-                "console.config_incomplete",
-                count=len(missing),
-                names=", ".join(missing[:8]),
-                path=path,
-            )
-        )
+    _config_report_file_state(
+        server, config, path, existed_before, leaves_before, legacy_rebuilt, tr
+    )
 
 
 def _load_config(server: PluginServerInterface) -> Config:
-    """Load the config, keeping a backup if the file had to be rebuilt — and say what the
-    file itself did.
-
-    MCDR's default ``failure_policy='regen'`` silently replaces an unparseable config with
-    defaults. Silent is the problem: an admin who fat-fingered a comma would see their
-    settings vanish with no explanation, so the old file is preserved and the reason logged.
-
-    "Unparseable" is not only a syntax error. ``load_config_simple`` catches whatever
-    ``Serializable.deserialize`` raises and regenerates the file for that too, so a **type**
-    mistake — ``network.timeout_seconds: "45"``, valid JSON with the wrong type — reset the whole
-    file just as thoroughly and just as quietly. Measured before this was fixed: a 36-option file
-    with one string where a number belonged came back with ``language=auto``, ``interval_hours=0``
-    and an empty ignore list, no ``.broken`` backup, and not one line on the console. That is why
-    the file is deserialised here first (see :func:`_precheck_config`): the same call MCDR is
-    about to make, without MCDR's regeneration behind it, so a rejection can be described and
-    quarantined *before* the settings are lost.
-
-    The same silence covers the other things MCDR does to this file — creating it when it is
-    missing, and filling in options it does not have and writing the result back. The first is
-    reported here; the second is reported by :func:`_report_config_file_state`, as a *different*
-    line from a rejection, because "your file was missing options" and "your file was thrown
-    away" call for different reactions. The language is applied before either report so they are
-    written in the language the file just asked for.
-    """
-    path = _config_path(server)
-    existed = os.path.isfile(path)
-    leaves_before: Optional[List[str]] = None
-    legacy_rebuilt = False
-    rejected: Optional[str] = None
-    if existed:
-        try:
-            with open(path, "r", encoding="utf-8-sig") as handle:
-                raw = json.load(handle)
-            if not isinstance(raw, dict):
-                raise ValueError("config root must be a JSON object")
-            rejected = _precheck_config(raw)
-            if rejected is None:
-                leaves_before = _leaf_paths(raw)
-                legacy_rebuilt = _warn_about_flat_legacy_options(server, raw)
-        except (OSError, ValueError) as error:
-            rejected = "{}: {}".format(type(error).__name__, error)
-
-    if rejected is not None:
-        # Quarantined *before* MCDR is given the file, so the admin's settings survive on disk —
-        # and in a form the next load will not mistake for the current config. Two messages, not
-        # one: this one says the file was *refused*, while ``console.config_completed`` says it
-        # was merely incomplete and has been topped up. They call for different reactions, and
-        # ``console.config_invalid`` is the one that already means "refused, old file kept" —
-        # from the branch that handles a file the plugin cannot even parse. The reason goes in
-        # as a value rather than into a second copy of the sentence, which is what keeps the
-        # sentence translatable.
-        backup = "{}.broken.{}".format(path, time.strftime("%Y%m%d-%H%M%S"))
-        try:
-            os.replace(path, backup)
-        except OSError:
-            backup = path
-        server.logger.warning(
-            tr("console.config_invalid", backup=backup) + " ({})".format(rejected)
-        )
-
-    config = server.load_config_simple(
-        CONFIG_FILE_NAME, target_class=Config, echo_in_console=False
-    )
-    if not isinstance(config, Config):
-        config = Config.get_default()
-
-    # Applying the language lives here rather than at the two call sites because the reports
-    # below are the first thing on the console that has to be readable, and the language
-    # setting is part of what was just read.
-    _apply_language(server, config)
-    _clamp_and_report(server, config)
-    if rejected is None:
-        _report_config_file_state(server, config, path, existed, leaves_before, legacy_rebuilt)
-    return config
-
-
-def _precheck_config(raw: Dict[str, Any]) -> Optional[str]:
-    """Why MCDR would refuse this config, or ``None`` when it will accept it.
-
-    ``Config.deserialize`` is the same call ``load_config_simple`` makes, made here instead of
-    there: without MCDR's ``failure_policy='regen'`` behind it, a rejection is something to
-    report rather than something that replaces the file. The parsed dict is not modified
-    (``Serializable.deserialize`` reads it and builds a new object), which is what makes the
-    pre-check safe to run before the real load.
-
-    The message names the field where it can be worked out. It usually can: MCDR's own
-    ``Serializable.deserialize`` builds the object field by field, so removing a field from a
-    *copy* of the parsed dict and retrying is enough to find the one it refused — see
-    :func:`_first_bad_option`. That matters because the exception itself carries no path:
-    measured, ``Config.deserialize`` on a file with ``network.timeout_seconds: "45"`` raises
-    ``TypeError: Mismatched input type: expected class <class 'int'> but found data with class
-    <class 'str'>``, which names neither the option nor where it lives.
-    """
-    try:
-        Config.deserialize(raw)
-    except Exception as error:  # noqa: BLE001 - any type or value mismatch is the same outcome
-        detail = "{}: {}".format(type(error).__name__, error)
-        field = _first_bad_option(raw, Config)
-        if field:
-            return "{} ({})".format(detail, field)
-        return detail
-    return None
-
-
-def _first_bad_option(raw: Dict[str, Any], target_class: Any) -> str:
-    """Which option MCDR refuses in ``raw``, as ``option: <path>``, or ``""`` when unknown.
-
-    Narrowed by removal rather than by parsing the exception: "does this subset still raise?"
-    is answerable without knowing anything about how MCDR words its errors, and it is exact.
-    Sections first — a nested model is one field of its parent, but the admin needs the path
-    *inside* it — then a two-way split within the offending section, which is ``O(k log n)``
-    deserialisations for ``k`` mistakes and ``n`` options. The dict passed in is never modified:
-    each attempt works on a shallow copy with the keys taken out, because deserialising the real
-    config object's own data is what the caller is about to do for real.
-    """
-    if not isinstance(raw, dict):  # pragma: no cover - the caller checked this already
-        return ""
-
-    def refuses(candidate: Dict[str, Any]) -> bool:
-        try:
-            target_class.deserialize(candidate)
-        except Exception:  # noqa: BLE001 - the same gate :func:`_precheck_config` uses
-            return True
-        return False
-
-    # 1. A section: keeping only that section still fails, so the mistake is inside it.
-    for key, value in raw.items():
-        if not isinstance(value, dict) or not refuses({key: value}):
-            continue
-        # 2. The option within it. Each candidate is tried alongside the *rest* of the file —
-        #    other sections included — and with only its siblings in this section removed. A
-        #    leaf on its own is not enough to decide: MCDR fills a missing required field and
-        #    says so through the callback, so an isolated leaf can fail for a reason that has
-        #    nothing to do with the mistake being hunted.
-        others = {name: item for name, item in raw.items() if name != key}
-        for name in value:
-            candidate = dict(others)
-            candidate[key] = {name: value[name]}
-            if refuses(candidate):
-                return "option: {}.{}".format(key, name)
-        # Several mistakes at once, or one that only shows up in context: name the section,
-        # which is still enough to send the admin to the right part of their file.
-        return "option: {}.*".format(key)
-    return ""
-
-
-#: Every numeric option the plugin is willing to use, with the range it is willing to use it in.
-#:
-#: ``(option path, minimum, maximum)``. The lower bounds are the ones the code always applied;
-#: the upper bounds are the point of this table. Both are needed, because a mistyped option is
-#: not always *too small*: ``interval_hours: 100000`` silently switches periodic checking off
-#: (the wait is longer than any server lives), ``start_delay_seconds: 100000`` does the same to
-#: the first check, ``admin_permission: 99`` silently disables every admin notification, and
-#: ``concurrent_requests: 10000`` turns a typo into thousands of connections. None of those
-#: throw, so the admin sees "the plugin stopped telling me things" and has no reason to suspect
-#: the config file. The upper bounds are chosen so that anything legitimate fits comfortably:
-#: a month between checks, a month of startup delay, an 8 GB download, 32 parallel requests
-#: (the front ends start refusing well before that), 1000 requests/minute, five minutes per
-#: request, MCDR's whole permission range, and ten years of backups.
-#:
-#: Every numeric option the plugin reads must be in here, not only the ones that looked risky.
-#: The four below were the gap: ``network.retries`` and ``download.retries`` feed
-#: ``range(retries + 1)``, so a mistyped 10^9 holds the check lock (or a download thread) for
-#: as long as the server runs; ``network.cache.ttl_hours: -1`` reads as "never expire" because
-#: :class:`ResolveCache` treats ``0`` as the off switch, which is the opposite of the "immediately
-#: stale" an admin writing a negative number usually means; and ``report.reuse_report_minutes``
-#: silently became 0. ``tests/test_mcdr_entry.py`` reflects over the config class so the table
-#: cannot fall behind again.
-_NUMERIC_RANGES: Tuple[Tuple[str, int, int], ...] = (
-    ("check.start_delay_seconds", 0, 3600),
-    ("check.interval_hours", 0, 720),
-    ("download.max_size_mb", 1, 8192),
-    ("download.retries", 0, 10),
-    ("network.concurrent_requests", 1, 32),
-    ("network.requests_per_minute", 0, 1000),
-    ("network.retries", 0, 10),
-    ("network.timeout_seconds", 1, 300),
-    ("network.cache.ttl_hours", 0, 8760),
-    ("cleanup.max_age_days", 0, 3650),
-    ("command_permission_level", 0, 4),
-    ("report.admin_permission", 0, 4),
-    ("report.in_game_permission", 0, 4),
-    ("report.reuse_report_minutes", 0, 43200),
-)
+    return _config_load_config(server, _apply_language, tr)
 
 
 def _clamp_and_report(server: PluginServerInterface, config: Config) -> List[str]:
-    """Bring out-of-range numbers back into range, and say which ones and to what.
-
-    Silent clamping is what this replaces: the old code had lower bounds everywhere and no
-    upper ones at all, so a value an order of magnitude too big was accepted and then quietly
-    made a feature stop working. The message names the option, the value found, and the value
-    used, because the admin is the only one who can fix the file — the plugin cannot tell
-    "600000 was a typo for 60" from "I really meant it".
-
-    Applied to the config object only, not written back: MCDR owns that file, and rewriting it
-    behind the admin's back is the kind of surprise this whole layer exists to avoid. So the
-    value stays wrong in the file and the warning appears on every load until it is fixed,
-    which is the intended behaviour.
-
-    Returns the paths that were changed, for the tests and for anything that wants the count.
-    """
-    changed: List[str] = []
-    for path, minimum, maximum in _NUMERIC_RANGES:
-        # Walk the dotted path rather than splitting once: most options are one section down,
-        # but ``network.cache.ttl_hours`` is two, and the permission levels sit at the root.
-        parts = path.split(".")
-        target: Any = config
-        missing = False
-        for part in parts[:-1]:
-            target = getattr(target, part, None)
-            if target is None:
-                missing = True
-                break
-        if missing:
-            continue
-        name = parts[-1]
-        value: Any = getattr(target, name)
-        try:
-            number = int(value)
-        except (TypeError, ValueError):
-            number = minimum
-        if number < minimum:
-            used = minimum
-        elif number > maximum:
-            used = maximum
-        else:
-            continue
-        setattr(target, name, used)
-        changed.append(path)
-        server.logger.warning(
-            tr(
-                "console.config_clamped",
-                option=path,
-                value=value,
-                used=used,
-                minimum=minimum,
-                maximum=maximum,
-            )
-        )
-    return changed
+    return _config_clamp_and_report(server, config, tr)
 
 
 def _apply_language(server: PluginServerInterface, config: Config) -> None:
@@ -1034,11 +388,6 @@ def _apply_language(server: PluginServerInterface, config: Config) -> None:
             mcdr_language = getter()
         except Exception as error:  # noqa: BLE001 - an older MCDR simply has no such API
             mcdr_language = None
-            # On every MCDR this plugin supports the API is there, so this branch means the
-            # environment is broken rather than that the API is missing — and the consequence is
-            # a silent fall back to English, which looks exactly like the admin having asked for
-            # English. One debug line is the difference between "we chose English" and "we ended
-            # up in English and cannot say why".
             server.logger.debug("get_mcdr_language() failed: {}".format(error))
 
     choice = i18n.resolve(config.language, mcdr_language)
@@ -1048,33 +397,10 @@ def _apply_language(server: PluginServerInterface, config: Config) -> None:
         server.logger.warning(tr(choice.note_key, **choice.note_args))
 
 
-def _check_options(config: Config, mc_version: Optional[str], loader: str) -> CheckOptions:
-    return CheckOptions(
-        loader=loader,
-        mc_version=mc_version,
-        include_beta=config.check.include_beta,
-        include_alpha=config.check.include_alpha,
-        use_modrinth=config.sources.modrinth.enabled,
-        modrinth_base=config.sources.modrinth.api_base,
-        ignored_mods=list(config.check.ignored_mods),
-        timeout=max(1.0, float(config.network.timeout_seconds)),
-        retries=max(0, int(config.network.retries)),
-        workers=max(1, int(config.network.concurrent_requests)),
-        requests_per_minute=max(0, int(config.network.requests_per_minute)),
-        use_cache=bool(config.network.cache.enabled),
-        cache_ttl_hours=max(0.0, float(config.network.cache.ttl_hours)),
-    )
-
-
 def _scan_current(
     server: PluginServerInterface, config: Config, hashes: bool = True
 ) -> Tuple[ScanResult, Any]:
-    """Scan the mods folder and resolve the server context. Reads only.
-
-    :param hashes: ``False`` skips reading jar bytes entirely. Every caller that runs a *check*
-    wants them; the ones describing the folder do not, and this is the switch that keeps
-    ``!!muc status`` from hashing a whole modpack to print a count.
-    """
+    """Scan the mods folder and resolve the server context. Reads only."""
     working_directory = _working_directory(server)
     directory = resolve_mods_directory(working_directory, config.server.mods_directory)
     scan = scan_mods(directory, logger=server.logger, hashes=hashes)
@@ -1083,10 +409,6 @@ def _scan_current(
     try:
         information_version = server.get_server_information().version
     except Exception as error:  # noqa: BLE001 - offline servers have nothing to report
-        # Expected on a stopped server, and deliberately not fatal — but not silent either. The
-        # consequence is that the game version has to be guessed from the log or from the mods
-        # themselves, which is worth less than the server's own answer; a line in the log is what
-        # makes "why did this check call every mod incompatible" answerable.
         information_version = None
         server.logger.debug(
             "server information unavailable, falling back to the log and mod metadata: "
@@ -1101,19 +423,6 @@ def _scan_current(
         scan=scan,
     )
     return scan, context
-
-
-def _working_directory(server: PluginServerInterface) -> str:
-    """MCDR's configured Minecraft server folder."""
-    try:
-        mcdr_config = server.get_mcdr_config()
-    except Exception:  # noqa: BLE001 - fall back to MCDR's own directory
-        return "."
-    if isinstance(mcdr_config, dict):
-        value = mcdr_config.get("working_directory")
-        if isinstance(value, str) and value:
-            return value
-    return "."
 
 
 # --------------------------------------------------------------------------------------
@@ -1238,82 +547,7 @@ def _run_check(
 def _manual_map_path(
     server: PluginServerInterface, config: Config
 ) -> Optional[Path]:
-    """The admin's mapping file, or ``None`` when it is switched off or unusable.
-
-    A rejected value warns and then disables the feature rather than failing the check: the
-    cost of ignoring it is that a few jars stay ``unresolved``, which is what they would have
-    been anyway, while the cost of refusing to check would be the whole plugin.
-    """
-    path, reason = resolve_map_file(
-        Path(server.get_data_folder()), config.sources.manual_map
-    )
-    if path is None:
-        if reason != "disabled":
-            server.logger.warning(
-                tr("console.manual_map_rejected", value=config.sources.manual_map)
-            )
-        return None
-    return path
-
-
-def _load_previous_report(
-    server: PluginServerInterface, config: Config
-) -> Optional[Report]:
-    """Read back the report the last run wrote, so a restart does not discard the window.
-
-    Gated on ``report.write_file``, which is the setting whose entire meaning is "keep the
-    last result on disk". With it off, a report file left over from when it was on is not
-    something to start reading — the admin asked for results not to be persisted.
-
-    Anything unusable gives ``None``, and the caller's response to ``None`` is to run the
-    check, which is what it would have done anyway. That is what makes it safe to be strict
-    about the format marker: the worst case is one extra check after an upgrade.
-    """
-    if not config.report.write_file:
-        return None
-    path = os.path.join(server.get_data_folder(), REPORT_FILE_NAME)
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            return Report.from_json(handle.read())
-    except (OSError, UnicodeDecodeError):
-        return None
-
-
-def _report_still_applies(
-    report: Report, config: Config, server: PluginServerInterface
-) -> bool:
-    """Whether a stored report still describes the server in front of us.
-
-    The age window alone used to be enough, because the report only ever lived in memory. Now
-    that it survives a restart, "produced within the last day" is no longer the same as "still
-    true": the admin could have swapped the mods folder, changed loader, or upgraded Minecraft
-    in between, and reusing the old answer would then describe a server that no longer exists.
-
-    Two of those are checkable for free, and they are the two that matter:
-
-    * the mods directory the report was produced from has to be the one configured now;
-    * ``server.mc_version`` has to match when it is *pinned*. With the default ``auto`` there
-      is nothing cheap to compare against — detection reads the log and, failing that, every
-      jar — so an auto-detected version change can still be missed. The README already tells
-      an admin upgrading a major version to pin the version explicitly, and this is one more
-      reason that advice pays off.
-    """
-    expected = str(
-        resolve_mods_directory(
-            _working_directory(server), config.server.mods_directory
-        )
-    )
-    if report.mods_directory != expected:
-        return False
-
-    configured_loader = (config.server.loader or "").strip().lower()
-    if configured_loader and report.server.loader != configured_loader:
-        return False
-
-    pinned = (config.server.mc_version or "").strip()
-    if pinned and pinned.lower() != i18n.AUTO and report.server.mc_version != pinned:
-        return False
-    return True
+    return _config_manual_map_path(server, config, tr)
 
 
 def _write_report_files(server: PluginServerInterface, report: Report,
@@ -1378,7 +612,7 @@ def _notify(
         server.logger.info(tr("check.finished_clean"))
 
     if source is not None:
-        _reply_summary(source, report)
+        _reply_summary(source, report, prefix=_reply_command)
 
     if broadcast and _config.report.in_game and report.has_updates:
         _notify_in_game(server, report)
@@ -1451,8 +685,9 @@ def _reconcile_downloads(
         outcomes = Downloader(http, options, logger=server.logger, ledger=ledger).run(
             report.entries
         )
-        # Anything that just arrived is no longer an update to fetch; it is ready to install.
-        classify_downloaded(report.entries, folder, ledger)
+        # Anything that just arrived or was verified present is already hashed — flip directly
+        # to awaiting_install without re-reading and re-hashing the jars from disk.
+        _mark_ready_from_outcomes(report.entries, outcomes)
         _log_download_outcomes(server, report, outcomes, folder)
         arrived = [outcome for outcome in outcomes if outcome.status == STATUS_DOWNLOADED]
         fetched_count = len(arrived)
@@ -1492,7 +727,8 @@ def _announce_download_complete(
             tr("download.complete_manual", command=ROOT_LITERALS[0] + " install")
         )
 
-    if not broadcast or not (_server_running(server) and _online_players):
+    players = _online_players_snapshot()
+    if not broadcast or not (_server_running(server) and players):
         return
 
     lines = [Notice(tr("download.complete_in_game", count=count, size=_format_size(size)),
@@ -1506,7 +742,7 @@ def _announce_download_complete(
         )
     )
     for name in _permitted_players(
-        server, sorted(_online_players), _config.report.in_game_permission
+        server, players, _config.report.in_game_permission
     ):
         _tell_player(server, name, lines)
 
@@ -1586,70 +822,11 @@ def _mark_install_reported(server: PluginServerInterface, data: Dict[str, Any], 
 
 
 def _reason_text(family: str, code: str) -> str:
-    """A short reason code as words, or the text itself when it is not a known code.
-
-    ``translate`` returns the key when it has no entry, which is exactly the signal needed here:
-    a failure carries a sentence (``could not move the new jar in: ...``) rather than a code, and
-    that sentence is more useful than a missing-key placeholder.
-
-    The family is named by the caller rather than guessed, because the two stages overlap:
-    ``no-hash-to-verify`` means "the downloader would not accept this file" in one and "the
-    installer will not install it" in the other, and they are different sentences. Trying both
-    prefixes would print the wrong one half the time, depending only on the order they were
-    tried in.
-    """
-    text = str(code or "")
-    key = family + (text or "unknown")
-    translated = tr(key)
-    return text if translated == key else translated
+    return _screens_reason_text(family, code, tr)
 
 
 def _install_summary_lines(data: Dict[str, Any]) -> List[Notice]:
-    """The lines that describe one install batch, for the console and for chat.
-
-    Roles rather than colours, because the two readers disagree about colour: the console drops
-    it entirely (``server.logger`` stringifies its argument, and ``RTextBase.__str__`` returns
-    plain text), while chat paints by role. The role is the one thing both can share.
-
-    A replaced mod is ``done``: nothing about it needs anybody any more. Anything that *failed*
-    to install is ``blocked`` — red, the same colour the listing uses for a mod that needs
-    looking at. Until v1.5.0 both were the same yellow, so a clean batch looked exactly as
-    alarming as a broken one.
-    """
-    installed = data.get("installed") or []
-    lines = [
-        Notice(
-            tr("install.header", count=len(installed), when=str(data.get("at") or "")),
-            "heading",
-        )
-    ]
-    for item in installed[:NOTIFY_MAX_UPDATES]:
-        lines.append(
-            Notice(
-                tr("install.line", name=item.get("name") or "?",
-                   version=item.get("version") or "?",
-                   old=item.get("backup_file") or "?"),
-                "done",
-            )
-        )
-    if len(installed) > NOTIFY_MAX_UPDATES:
-        lines.append(
-            Notice(tr("report.and_more", count=len(installed) - NOTIFY_MAX_UPDATES, command=_reply_command), "hint")
-        )
-    skipped = data.get("skipped") or []
-    if skipped:
-        # ``blocked``（红）：装不上是「要人看一眼」，与列表里红色行同一个意思。
-        lines.append(Notice(tr("install.skipped_header", count=len(skipped)), "blocked"))
-        for item in skipped[:NOTIFY_MAX_UPDATES]:
-            lines.append(
-                Notice(
-                    tr("install.skipped_line", name=item.get("name") or "?",
-                       reason=_reason_text("install.reason.",
-                                           str(item.get("detail") or "unknown"))),
-                    "blocked",
-                )
-            )
-    return lines
+    return _screens_install_summary_lines(data, tr, _reply_command)
 
 
 def _install_on_stop(server: PluginServerInterface) -> None:
@@ -1676,11 +853,24 @@ def _install_on_stop(server: PluginServerInterface) -> None:
     if mods is None or downloads is None:
         return
 
+    # Wait briefly for any active manual download thread to finish before touching
+    # the download folder or ledger, and skip anything still in flight.
+    deadline = time.monotonic() + 2.0
+    while True:
+        with _inflight_lock:
+            inflight = tuple(sorted(_inflight_downloads))
+        if not inflight or time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+
     ledger = DownloadLedger(
         Path(server.get_data_folder()) / DOWNLOAD_LEDGER_FILE_NAME, logger=server.logger
     )
     options = InstallOptions(
-        mods_folder=mods, downloads_folder=downloads, approved_only=not automatic
+        mods_folder=mods,
+        downloads_folder=downloads,
+        approved_only=not automatic,
+        skip_locals=inflight,
     )
     # Asked before anything is written, so a stop with nothing to install leaves no
     # install report behind for the next start to announce.
@@ -1714,72 +904,6 @@ def _announce_install_reminder(server: PluginServerInterface) -> None:
     _mark_install_reported(server, data, "logged")
 
 
-def resolve_download_folder(
-    server: PluginServerInterface, config: Config
-) -> Tuple[Optional[Path], str]:
-    """Where the downloads go, or ``None`` plus a reason.
-
-    The folder is always a single named subfolder of the plugin's own data folder — never a
-    path, and never inside the server directory. That is a deliberate constraint rather than a
-    limitation: it makes it impossible to configure this plugin into writing jars straight into
-    ``server/mods``, which would load code nobody has reviewed.
-    """
-    try:
-        base = Path(server.get_data_folder())
-    except Exception as error:  # noqa: BLE001 - an unusable data folder is worth reporting
-        return None, "no-data-folder: {}".format(error)
-    return resolve_download_folder_path(base, config.download.folder_name)
-
-
-#: The limiter the *download* path spends from, one per configured rate.
-#:
-#: ``network.requests_per_minute`` reads as "how fast this plugin talks to the upstream", and
-#: the download clients used to be built without a limiter at all — so the option governed the
-#: JSON checks and nothing else, and a ``!!muc download all`` over forty jars could put a
-#: hundred requests on the wire at whatever rate sockets allowed (``download.retries`` turns a
-#: failure into a burst, which is when it is most visible). Sharing one limiter per rate is what
-#: makes the budget a *process* budget rather than a per-client one: the automatic check's
-#: downloads and a manual ``download all`` are two different :class:`HttpClient` objects in two
-#: different threads, and they would otherwise each spend the full allowance.
-_DOWNLOAD_LIMITERS: Dict[int, RateLimiter] = {}
-_DOWNLOAD_LIMITERS_LOCK = threading.Lock()
-
-
-def _download_rate_limiter(per_minute: int) -> RateLimiter:
-    """The shared limiter for ``per_minute`` requests a minute, creating it on first use."""
-    rate = max(0, int(per_minute))
-    with _DOWNLOAD_LIMITERS_LOCK:
-        limiter = _DOWNLOAD_LIMITERS.get(rate)
-        if limiter is None:
-            limiter = RateLimiter(rate)
-            _DOWNLOAD_LIMITERS[rate] = limiter
-        return limiter
-
-
-def _make_http_client(config: Config) -> HttpClient:
-    """A client for the download host, mirroring the checker's settings.
-
-    Its own client, not the checker's, for two reasons: the checker closes its session when it
-    finishes, and the two want different tuning. A JSON call should give up in seconds; a
-    multi-megabyte transfer over a slow link should not be cut off at the same timeout.
-
-    ``retries=0`` because :meth:`HttpClient.download` cannot retry a half-written stream. The
-    retrying is done by :class:`Downloader`, where the hash accumulator and the partial file can
-    be reset per attempt; see its ``_fetch``.
-
-    The rate limiter is the point of :func:`_download_rate_limiter`: :meth:`HttpClient.download`
-    takes a token when one is set, and without it the only requests the configured rate limited
-    were the JSON ones.
-    """
-    return HttpClient(
-        user_agent=USER_AGENT,
-        timeout=max(30.0, float(config.network.timeout_seconds)),
-        retries=0,
-        rate_limiter=_download_rate_limiter(config.network.requests_per_minute),
-        logger=None,
-    )
-
-
 def _download_tally(outcomes: Sequence[DownloadOutcome]) -> Dict[str, int]:
     """How many outcomes landed in each bucket, by status. Every bucket is present, even empty.
 
@@ -1795,6 +919,22 @@ def _download_tally(outcomes: Sequence[DownloadOutcome]) -> Dict[str, int]:
     return tally
 
 
+def _mark_ready_from_outcomes(
+    entries: Sequence[UpdateEntry], outcomes: Sequence[DownloadOutcome]
+) -> None:
+    """Promote entries whose downloads succeeded or were already verified present."""
+    ready = {
+        outcome.file_name
+        for outcome in outcomes
+        if outcome.status in (STATUS_DOWNLOADED, STATUS_ALREADY_PRESENT)
+    }
+    if not ready:
+        return
+    for entry in entries:
+        if entry.file_name in ready and entry.status == STATUS_UPDATE_AVAILABLE:
+            entry.status = STATUS_AWAITING_INSTALL
+
+
 def _log_download_outcomes(
     server: PluginServerInterface,
     report: Report,
@@ -1806,9 +946,6 @@ def _log_download_outcomes(
         return
 
     counts = _download_tally(outcomes)
-    by_file: Dict[str, DownloadOutcome] = {}
-    for outcome in outcomes:
-        by_file[outcome.file_name] = outcome
 
     server.logger.info(
         tr(
@@ -1822,12 +959,13 @@ def _log_download_outcomes(
     )
 
     shown = 0
+    non_skipped = len(outcomes) - counts[STATUS_SKIPPED]
     for outcome in outcomes:
         if outcome.status == STATUS_SKIPPED:
             continue
         if shown >= DOWNLOAD_LOG_LIMIT:
             server.logger.info(
-                tr("download.and_more", count=len(outcomes) - shown)
+                tr("download.and_more", count=non_skipped - shown)
             )
             break
         shown += 1
@@ -1854,8 +992,9 @@ def _log_download_outcomes(
     if skipped_reasons:
         server.logger.info(tr("download.skipped_reasons", reasons=", ".join(skipped_reasons)))
 
+    entries_by_file = {entry.file_name: entry for entry in report.entries}
     for outcome in outcomes:
-        entry = _entry_for(report, outcome.file_name)
+        entry = entries_by_file.get(outcome.file_name)
         if entry is None:
             continue
         if outcome.status == STATUS_DOWNLOADED:
@@ -1869,29 +1008,8 @@ def _log_download_outcomes(
                            reason=_reason_text("download.reason.", outcome.detail))
 
 
-def _entry_for(report: Report, file_name: str):
-    for entry in report.entries:
-        if entry.file_name == file_name:
-            return entry
-    return None
-
-
 # --------------------------------------------------------------------------------------
-# In-game screens
-#
-# Every command that prints more than a sentence opens with the same title bar and then draws
-# its own body, so the six of them read as one plugin's output rather than six. The colour
-# vocabulary is the same on every screen, and small enough to hold in the head:
-#
-#   gold    the title bar, and nothing else
-#   aqua    anything the reader can act on — a button, a command, a field's label
-#   white   content: a mod's name, a version, a section heading, a field's value
-#   yellow  a row that needs somebody to do something about it
-#   gray    the rest: a hint, a footnote, a row that needs nothing
-#
-# The rows used to be coloured by guessing from their text — ``"->" in line`` meant yellow —
-# which coloured a row by what it happened to contain rather than by what it meant, and made
-# the same mod a different colour on two different screens.
+# In-game screens (builders live in ``screens.py``)
 # --------------------------------------------------------------------------------------
 
 
@@ -1901,193 +1019,28 @@ def _title(source: CommandSource, server: Optional[PluginServerInterface] = None
 
 
 def _context_field(report: Report) -> RTextList:
-    """``服务端: 26.3 / Fabric（版本来源：server_info）`` — the line under the title bar.
-
-    Built from the same two catalogue entries the status screen uses, so the screens that show
-    it cannot drift apart. The log keeps its own form (``report.header``, prefixed with the
-    plugin's badge) because a log line has to name the plugin while a screen already has the
-    title bar for that.
-    """
-    server = report.server
-    return _field(
-        tr("command.status.server_label"),
-        tr("command.status.server", version=server.mc_version or "?",
-           loader=server.loader, source=server.mc_version_source),
-        RColor.white,
-    )
-
-
-#: 一种状态用什么颜色。**唯一的一份**：列表行的状态图标、``[状态]`` 浮窗的第一行、汇总屏的分节
-#: 标题都查这里；通知里按状态上色的行在 ``_NOTICE_COLOURS``，用的是同一套颜色。
-#:
-#: 绿 = 已是最新，蓝 = 有得更新（含已下载待安装），红 = 有问题（无适配、查询出错），其余一律
-#: 灰——它们是信息而不是「要做什么」：本地比上游新、无法定位上游、不是 Mod、被忽略、旧版备份。
-#: （用户 2026-10-10 定稿：打勾绿、上下箭头蓝。）
-_STATUS_COLOURS = {
-    STATUS_UP_TO_DATE: RColor.green,
-    STATUS_UPDATE_AVAILABLE: RColor.blue,
-    STATUS_AWAITING_INSTALL: RColor.blue,
-    STATUS_NO_COMPATIBLE_BUILD: RColor.red,
-    STATUS_ERROR: RColor.red,
-}
-
-
-def _status_colour(status: str) -> Any:
-    return _STATUS_COLOURS.get(status, RColor.gray)
-
-
-#: 列表行里每一块怎么画。角色由 ``index_row_fields`` 给，颜色由这张表定：**号码永远黄、
-#: 名称永远白**，``[版本]`` 是绿的（见 ``_row_field_colour``）、``[详细信息]`` 是 aqua，
-#: 状态格 ``[状态: ✔]`` 的**文字部分永远黄**——而里面的**图标**查 ``_STATUS_COLOURS``
-#: （打叉红、打勾绿、有更新与待安装蓝……），所以它不在这张表里，走的是 ``_row_field_colour`` 的第一支。
-#:
-#: 以前整行只有一个颜色（「要人管就黄、否则灰」），于是号码的颜色会随行而变——读者看到的就是
-#: 「为什么 1 号是黄的、其他都是灰的」。一列号码就该看起来像一列；会变颜色的是状态。
-_ROW_FIELD_COLOURS = {
-    ROW_FIELD_NUMBER: RColor.yellow,
-    ROW_FIELD_NAME: RColor.white,
-    ROW_FIELD_BODY: RColor.white,
-    ROW_FIELD_NOTE: RColor.yellow,
-}
-
-#: ``[版本]`` 浮窗里每一块怎么画（角色由 ``version_summary`` 给）：**红=要被换掉的那个、
-#: 绿=新版本、黄=你手上的版本、灰=上游那个但不构成更新**，箭头与分隔符是白的。
-#: 红绿在这里是「换」的两端（红=被换下的、绿=换上的），与状态词表各自独立——状态色见 ``_STATUS_COLOURS``。
-_VERSION_COLOURS = {
-    VERSION_OLD: RColor.red,
-    VERSION_ARROW: RColor.white,
-    VERSION_NEW: RColor.green,
-    VERSION_CURRENT: RColor.yellow,
-    VERSION_UPSTREAM: RColor.gray,
-    VERSION_PLAIN: RColor.white,
-}
+    return _screens_context_field(report, tr)
 
 
 def _version_hover(entry: UpdateEntry) -> RTextList:
-    """``[版本]`` 的浮窗：按 ``_VERSION_COLOURS`` 上色的几段，拼成一个 tooltip。"""
-    tooltip = RTextList()
-    for kind, text in version_summary(entry, tr):
-        tooltip.append(RText(text, _VERSION_COLOURS[kind]))
-    return tooltip
-
-
-def _row_field_colour(entry: UpdateEntry, role: str) -> Any:
-    if role == ROW_FIELD_MARK:
-        # 图标是这一格里唯一说「是哪个状态」的东西，所以状态色贴在它身上（用户点名：打叉红、
-        # 打勾绿、有更新与待安装蓝）。浮窗第一行用的是**同一个函数**，所以行上的图标和浮窗的
-        # 标题不会各说各话。
-        return _status_colour(entry.status)
-    if role == ROW_FIELD_BODY and has_version_label(entry):
-        # ``[版本]`` 永远绿：它是一个把手（把鼠标移上去就能看到底是什么版本），不是状态。
-        return RColor.green
-    return _ROW_FIELD_COLOURS[role]
-
-
-def _reply_lines(source: CommandSource, lines) -> None:
-    """One grey line per message — for a screen's closing lines, which are never the point.
-
-    An :class:`RTextBase` line is passed through as it is: the staged plans' closing line
-    (``_confirm_ask``) is built from pieces, because the command inside it is a red button, and
-    wrapping it in ``RText`` again would flatten the colours and the click away.
-    """
-    for line in lines:
-        if isinstance(line, RTextBase):
-            source.reply(line)
-        else:
-            source.reply(RText(line, RColor.gray))
+    return _screens_version_hover(entry, tr)
 
 
 def _detail_link(command: str, hover: str = "") -> RText:
-    """A ``[详细信息]`` label that runs ``command`` when clicked.
-
-    Clicking is by number rather than by mod id: the number is what the reader sees, and
-    ``!!modupdate info 3`` is short enough to type if the chat log has since scrolled past the
-    row. The command is spellable by hand, so a player is never stuck without the button.
-
-    ``hover`` is the tooltip, and it names the mod rather than the number the click happens to
-    carry: the reader hovering is asking "what will this do", and ``info <mod 名>`` is the
-    answer a person can read and type, number or no number.
-    """
-    link = RText(tr("command.list.detail_link"), RColor.aqua).set_click_event(
-        RAction.run_command, command
-    )
-    if hover:
-        link.set_hover_text(hover)
-    return link
+    return _screens_detail_link(command, tr, hover=hover)
 
 
 def _status_hover(entry: UpdateEntry) -> RTextList:
-    """The ``[状态: ✔]`` tag's tooltip: which state it is, what that means, and how sure we are.
-
-    The tag on the row is the same two words for every mod, so everything the reader wants from
-    it is in here. The **first line is the status itself, in the status colour** — red for a
-    problem, blue for something to fetch, green for "you already have the newest" — because
-    that colour used to live on the status cell and the cell is now uniform by request. Then the
-    sentence that used to sit in parentheses on every row, and the identification caveat, which
-    matters: a mod matched loosely by name is a *suggestion*, and the reader hovering the tag is
-    asking exactly that.
-    """
-    tooltip = RTextList(RText(tr("status." + entry.status), _status_colour(entry.status)))
-    tooltip.append("\n")
-    tooltip.append(RText(tr("explain." + entry.status), RColor.white))
-    if entry.matched_by in MATCHED_BY_NOTEWORTHY:
-        tooltip.append("\n")
-        tooltip.append(RText(tr("matched_by." + entry.matched_by), RColor.gray))
-    return tooltip
+    return _screens_status_hover(entry, tr)
 
 
 def _facts_hover(entry: UpdateEntry) -> str:
-    """The tooltip behind ``[备份]`` / ``[文件]``: the facts the plain form prints on the row."""
-    if entry.status == STATUS_OLD_BACKUP:
-        return tr("line.old_backup", size=_format_size(entry.size_bytes), days=entry.age_days)
-    return entry.file_name
+    return _screens_facts_hover(entry, tr)
 
 
 def _entry_row(number: Optional[int], entry: UpdateEntry, prefix: str,
                verbose: bool = True, chat_form: bool = True) -> RTextList:
-    """One mod as a clickable row: the pieces, coloured, then the button that opens its detail.
-
-    Shared by the listing and the summary so a row looks and behaves the same on both, and so
-    the button always carries the number the command takes. A row with no number — impossible
-    for a real report, but the summary indexes by identity — simply has no button.
-
-    ``chat_form`` picks the row's shape, and it is the caller's answer to "can this reader use
-    a mouse?":
-
-    * the **chat** form (:func:`report.chat_row_fields`) pads the name into a column, collapses
-      the facts to a green ``[版本]`` / white ``[备份]`` / ``[文件]`` handle and turns the status
-      into its own ``[状态]`` tag — with a tooltip on **every** piece, because that is where the
-      numbers, sizes, file names and explanations went;
-    * the **plain** form keeps name, facts and the parenthetical note on the row, and is what
-      the console and the log get — a log line cannot be hovered, so hiding anything behind a
-      tooltip there would simply lose it. The caller decides because the source is the only
-      thing that knows; when the console was handed the chat form it silently lost every
-      version number to a label it has no way to open.
-    """
-    fields = (chat_row_fields(number, entry, tr, verbose=verbose)
-              if chat_form else
-              index_row_fields(number, entry, tr, verbose=verbose))
-    row = RTextList()
-    for role, text in fields:
-        piece = RText(text, _row_field_colour(entry, role))
-        if chat_form:
-            if role == ROW_FIELD_NAME:
-                # 全名：名字被截成 `...` 时，这是它唯一的去处。
-                piece.set_hover_text(entry.name)
-            elif role == ROW_FIELD_BODY:
-                piece.set_hover_text(_version_hover(entry) if has_version_label(entry)
-                                     else _facts_hover(entry))
-            elif role in (ROW_FIELD_NOTE, ROW_FIELD_MARK):
-                piece.set_hover_text(_status_hover(entry))
-        row.append(piece)
-    if number is not None:
-        row.append(RText("  "))
-        row.append(_detail_link(
-            "{} info {}".format(prefix, number),
-            tr("command.list.detail_hover",
-               command="{} info {}".format(prefix, entry.name)),
-        ))
-    return row
+    return _screens_entry_row(number, entry, prefix, tr, verbose=verbose, chat_form=chat_form)
 
 
 def _reply_index(
@@ -2108,7 +1061,13 @@ def _reply_index(
     """
     is_player = getattr(source, "is_player", False)
     rows, tail, page_info = render_index(
-        report, tr, entries=entries, page=page, budget=CHAT_PAGE_LINES, command=prefix
+        report,
+        tr,
+        entries=entries,
+        page=page,
+        budget=CHAT_PAGE_LINES,
+        command=prefix,
+        include_text=False,
     )
     _title(source)
     source.reply(_context_field(report))
@@ -2120,64 +1079,10 @@ def _reply_index(
     source.reply(_rule_line(_rows_rule_hint() if is_player else ""))
 
 
-def _list_command(prefix: str, filter_text: str, target: int) -> str:
-    """The command that opens page ``target`` of the listing the reader is looking at."""
-    parts = [prefix, "list"]
-    if filter_text:
-        parts.append(filter_text)
-    if target > 1:
-        parts.append(str(target))
-    return " ".join(parts)
-
-
-def _pager_button(label: str, active: bool, command: str) -> RText:
-    """A pager button: aqua and clickable, or dark gray and dead at the end of the range.
-
-    The unavailable side stays on the line — the reader asked for a title-bar-shaped strip, and
-    a bar that loses one end reads as broken rather than as "there is no page that way".
-    """
-    if active:
-        return RText(label, RColor.aqua).set_click_event(RAction.run_command, command)
-    return RText(label, RColor.dark_gray)
-
-
 def _pager_row(
     page: int, pages: int, filter_text: str, prefix: str, source: CommandSource
 ) -> RText:
-    """``========  [上一页] 1/2 [下一页]  ========`` — or, for a console, the commands spelled out.
-
-    Players get the buttons, because their client can run a click. The line is shaped like the
-    title bar — gold rules either side, aqua for what can be pressed, yellow for the figure —
-    so the bottom of a listing looks like it belongs to the same plugin as the top. A button
-    with nowhere to go is gray rather than missing, so the bar keeps its shape from page to
-    page. The console gets the command text instead: a label nobody can press is decoration,
-    and ``[上一页]`` is exactly that in a terminal. The page figure is on the line either way,
-    so "which page am I on" is answered for both readers.
-    """
-
-    def command_for(target: int) -> str:
-        return _list_command(prefix, filter_text, target)
-
-    if not getattr(source, "is_player", False):
-        return RText(render_pager(page, pages, tr, command_for), RColor.gray)
-
-    caption = "{} {} {}".format(
-        tr("command.list.prev"),
-        tr("command.list.page_short", page=page, pages=pages),
-        tr("command.list.next"),
-    )
-    bars = max(_TITLE_BAR_MIN, (_TITLE_WIDTH - display_width(caption) - 4) // 2)
-    rule = "=" * bars
-
-    row = RTextList(RText(rule, RColor.gold), "  ")
-    row.append(_pager_button(tr("command.list.prev"), page > 1, command_for(page - 1)))
-    row.append(" ")
-    row.append(RText(tr("command.list.page_short", page=page, pages=pages), RColor.yellow))
-    row.append(" ")
-    row.append(_pager_button(tr("command.list.next"), page < pages, command_for(page + 1)))
-    row.append("  ")
-    row.append(RText(rule, RColor.gold))
-    return row
+    return _screens_pager_row(page, pages, filter_text, prefix, source, tr)
 
 
 def _reply_summary(source: CommandSource, report: Report,
@@ -2249,50 +1154,7 @@ def _reply_detail(
 
 
 def _notification_lines(report: Report) -> List[Notice]:
-    """The body of an in-game notification, line by line with its role.
-
-    Two sections, because the two situations ask for different things and merging them would
-    make the more urgent one invisible: "these need fetching" and "these are fetched, install
-    them". A mod appears in exactly one of them, which is what stops an update being announced
-    again after it has already been downloaded. Both sections' rows ask somebody to act, so
-    both are ``action``; the headings stay white and the footnotes gray, which is what keeps a
-    six-line message readable as one block instead of one yellow smear.
-    """
-    lines: List[Notice] = []
-
-    updates = report.updates
-    if updates:
-        lines.append(Notice(tr("check.in_game_header", count=len(updates)), "heading"))
-        for entry in updates[:NOTIFY_MAX_UPDATES]:
-            # ``update`` is blue — the same colour the listing gives an available update, so the
-            # notification and the listing agree about what blue means.
-            lines.append(Notice(entry_line_text(entry, tr), "update"))
-        if len(updates) > NOTIFY_MAX_UPDATES:
-            lines.append(Notice(tr("report.and_more", command=_reply_command,
-                                   count=len(updates) - NOTIFY_MAX_UPDATES), "hint"))
-        # The list is the same every start until the admin acts on it, so the one thing worth
-        # adding is which part of it just appeared.
-        if report.new_since_last:
-            lines.append(Notice(tr("report.new_since_last", count=len(report.new_since_last),
-                                   names=", ".join(report.new_since_last[:6])), "hint"))
-
-    pending = report.awaiting_install
-    if pending:
-        lines.append(Notice(tr("check.in_game_awaiting", count=len(pending)), "heading"))
-        for entry in pending[:NOTIFY_MAX_UPDATES]:
-            lines.append(Notice(entry_line_text(entry, tr), "update"))
-        if len(pending) > NOTIFY_MAX_UPDATES:
-            lines.append(Notice(tr("report.and_more", command=_reply_command,
-                                   count=len(pending) - NOTIFY_MAX_UPDATES), "hint"))
-        lines.append(Notice(tr("check.in_game_awaiting_where"), "hint"))
-
-    if not lines:
-        lines.append(Notice(tr("report.no_updates"), "hint"))
-    elif updates or pending:
-        # A truncated list with no way onward is a dead end, so the notification says which
-        # command carries the rest.
-        lines.append(Notice(tr("check.in_game_more_hint", command=_reply_command), "hint"))
-    return lines
+    return _screens_notification_lines(report, tr, _reply_command)
 
 
 def _tell_player(server: PluginServerInterface, player: str, lines: Sequence[Notice]) -> None:
@@ -2322,6 +1184,11 @@ def _tell_player(server: PluginServerInterface, player: str, lines: Sequence[Not
         server.logger.debug("could not message {}: {}".format(player, error))
 
 
+def _online_players_snapshot() -> List[str]:
+    with _online_players_lock:
+        return sorted(_online_players)
+
+
 def _notify_in_game(server: PluginServerInterface, report: Report) -> None:
     """Send a short notification to the online players who are allowed to see it.
 
@@ -2329,12 +1196,13 @@ def _notify_in_game(server: PluginServerInterface, report: Report) -> None:
     those whose MCDR permission level is high enough — broadcasting to everybody would
     train players to ignore the message.
     """
-    if not (_server_running(server) and _online_players):
+    players = _online_players_snapshot()
+    if not (_server_running(server) and players):
         return
 
     lines = _notification_lines(report)
     permitted = _permitted_players(
-        server, sorted(_online_players), _config.report.in_game_permission
+        server, players, _config.report.in_game_permission
     )
     for name in permitted:
         _tell_player(server, name, lines)
@@ -2429,7 +1297,8 @@ def _admin_join_worker(server: PluginServerInterface, player: str) -> None:
 
 
 def on_player_joined(server: PluginServerInterface, player: str, info: Any) -> None:
-    _online_players.add(player)
+    with _online_players_lock:
+        _online_players.add(player)
 
     if not (_config.enabled and _config.report.on_admin_join):
         return
@@ -2448,7 +1317,8 @@ def on_player_joined(server: PluginServerInterface, player: str, info: Any) -> N
 
 
 def on_player_left(server: PluginServerInterface, player: str) -> None:
-    _online_players.discard(player)
+    with _online_players_lock:
+        _online_players.discard(player)
 
 
 def _server_running(server: PluginServerInterface) -> bool:
@@ -2643,16 +1513,17 @@ def _denied(_source: CommandSource) -> str:
     return tr("command.permission_denied", level=_config.command_permission_level)
 
 
-def _show_summary(source: CommandSource) -> None:
+def _show_summary(source: CommandSource, prefix: Optional[str] = None) -> None:
     """``summary`` — the last check as a screen, without running anything.
 
     This used to be what the bare command did. Since the bare command is the help page (the
     project convention), this is how the stored result is read back on demand.
     """
+    active = prefix or _reply_command
     if _last_report is None:
-        source.reply(tr("command.no_report_yet", command=_reply_command))
+        source.reply(tr("command.no_report_yet", command=active))
         return
-    _reply_summary(source, _last_report)
+    _reply_summary(source, _last_report, prefix=active)
 
 
 def _is_page_number(text: str) -> bool:
@@ -2820,7 +1691,7 @@ def _deletion_allowed() -> bool:
     return bool(_config.cleanup.allow_delete)
 
 
-def _refuse_deletion(source: CommandSource) -> None:
+def _refuse_deletion(source: CommandSource, prefix: Optional[str] = None) -> None:
     """Say no, and name the exact option and file that would change the answer.
 
     Not a bare refusal: "you may not" without "here is how you may" reads like a bug, and the
@@ -2828,13 +1699,14 @@ def _refuse_deletion(source: CommandSource) -> None:
     ``!!muc status`` prints, so it can be opened directly.
     """
     server = _server
+    active = prefix or _reply_command
     source.reply(tr("command.delete.disabled"))
     source.reply(
         tr(
             "command.delete.disabled_hint",
             option="cleanup.allow_delete",
             path=_config_path(server) if server is not None else CONFIG_FILE_NAME,
-            command=ROOT_LITERALS[0] + " reload",
+            command=active + " reload",
         )
     )
 
@@ -2910,8 +1782,7 @@ def _forget_backups(gone: Iterable[str]) -> None:
 
 
 def _backup_line(file_name: str, size_bytes: int, age_days: int) -> str:
-    return tr("command.cleanup.plan_line", file=file_name,
-              size=_format_size(size_bytes), days=age_days)
+    return _screens_backup_line(file_name, size_bytes, age_days, tr)
 
 
 def _manual_delete(source: CommandSource, handle: str, prefix: str) -> None:
@@ -2922,7 +1793,7 @@ def _manual_delete(source: CommandSource, handle: str, prefix: str) -> None:
     through the syntax of something that will refuse to run either way.
     """
     if not _deletion_allowed():
-        _refuse_deletion(source)
+        _refuse_deletion(source, prefix)
         return
 
     report = _last_report
@@ -2973,7 +1844,7 @@ def _manual_cleanup(source: CommandSource, prefix: str) -> None:
     command itself.
     """
     if not _deletion_allowed():
-        _refuse_deletion(source)
+        _refuse_deletion(source, prefix)
         return
 
     server = _server
@@ -3014,7 +1885,7 @@ def _manual_delete_all(source: CommandSource, prefix: str) -> None:
     anything is removed.
     """
     if not _deletion_allowed():
-        _refuse_deletion(source)
+        _refuse_deletion(source, prefix)
         return
 
     backups = _backups_now(_server)
@@ -3055,13 +1926,14 @@ def _stage_cleanup_notice(files: Sequence[str]) -> bool:
     """
     global _pending_action
     with _pending_lock:
-        if _pending_action is not None:
+        now = time.monotonic()
+        if _pending_action is not None and now <= _pending_action["deadline"]:
             return False
         _pending_action = {
             "kind": _KIND_DELETE_EXPIRED,
             "files": sorted(files),
             "requester": "",
-            "deadline": time.monotonic() + CONFIRM_TIMEOUT_SECONDS,
+            "deadline": now + CONFIRM_TIMEOUT_SECONDS,
         }
     return True
 
@@ -3106,7 +1978,8 @@ def _announce_cleanup(server: PluginServerInterface, broadcast: bool = True) -> 
         else tr("cleanup.notice_stage", command=stage_command)
     )
 
-    if not broadcast or not (_server_running(server) and _online_players):
+    players = _online_players_snapshot()
+    if not broadcast or not (_server_running(server) and players):
         return
     notice = [
         Notice(tr("cleanup.notice", count=len(expired_now), days=days, size=size), "action"),
@@ -3118,7 +1991,7 @@ def _announce_cleanup(server: PluginServerInterface, broadcast: bool = True) -> 
         ),
     ]
     for name in _permitted_players(
-        server, sorted(_online_players), _config.report.in_game_permission
+        server, players, _config.report.in_game_permission
     ):
         _tell_player(server, name, notice)
 
@@ -3168,7 +2041,6 @@ def _confirm_cleanup(source: CommandSource, pending: Dict[str, Any], prefix: str
         return
 
     removed_names = set()
-    freed = 0
     failures: List[str] = []
     for result in remove_backups(folder, doomed):
         if result.removed:
@@ -3230,33 +2102,7 @@ def _clear_pending() -> None:
 
 
 def _confirm_ask(prefix: str) -> RTextList:
-    """The ``type !!muc confirm`` line of every staged plan: the command is a red button.
-
-    Red is the plugin's "needs you" colour, and this command really is the one thing standing
-    between the plan and the irreversible part. It is clickable as a **fill**, not a run:
-    ``confirm`` executes a deletion or an install, and a single stray click in a chat window
-    should not be able to do that — filling the box still asks for the enter key, which is the
-    same deliberate step the two-command design exists to force.
-
-    The sentence stays **one template** in the catalogue, command included, and the code splits
-    the finished string around the command to draw that word red. Two half-sentences would have
-    been the other way, but then each language would hold the deadline in a different half —
-    and a translation that drops a placeholder prints the template unformatted, which is exactly
-    what the catalogue invariant refuses to allow. Here nothing can be dropped: if the command
-    is not in the rendered sentence at all, the line falls back to plain text.
-
-    The console gets the same line (``str()`` drops the colour and the click, not the words).
-    """
-    command = "{} confirm".format(prefix)
-    sentence = tr("command.action.ask", seconds=CONFIRM_TIMEOUT_SECONDS, command=command)
-    before, marker, after = sentence.partition(command)
-    if not marker:
-        return RTextList(RText(sentence, RColor.gray))
-    return RTextList(
-        RText(before, RColor.gray),
-        RText(command, RColor.red).set_click_event(RAction.suggest_command, command),
-        RText(after, RColor.gray),
-    )
+    return _screens_confirm_ask(prefix, tr)
 
 
 def _stage_action(
@@ -3272,14 +2118,17 @@ def _stage_action(
     """
     global _pending_action
     with _pending_lock:
-        superseded = _pending_action is not None
+        now = time.monotonic()
+        superseded = (
+            _pending_action is not None and now <= _pending_action["deadline"]
+        )
         _pending_action = {
             "kind": kind,
             "number": _number_of(report, entry),
             "file_name": entry.file_name,
             "mod_id": entry.mod_id,
             "requester": _requester(source),
-            "deadline": time.monotonic() + CONFIRM_TIMEOUT_SECONDS,
+            "deadline": now + CONFIRM_TIMEOUT_SECONDS,
         }
     if superseded:
         source.reply(tr("command.action.superseded"))
@@ -3300,12 +2149,15 @@ def _stage_batch(
     """
     global _pending_action
     with _pending_lock:
-        superseded = _pending_action is not None
+        now = time.monotonic()
+        superseded = (
+            _pending_action is not None and now <= _pending_action["deadline"]
+        )
         _pending_action = {
             "kind": kind,
             "files": sorted(files),
             "requester": _requester(source),
-            "deadline": time.monotonic() + CONFIRM_TIMEOUT_SECONDS,
+            "deadline": now + CONFIRM_TIMEOUT_SECONDS,
         }
     if superseded:
         source.reply(tr("command.action.superseded"))
@@ -3561,7 +2413,7 @@ def _manual_confirm(source: CommandSource, prefix: str) -> None:
         # slot). The plan has lost the thing that authorised it, so it is dropped rather than
         # carried out — a gate on the command but not here would let a staged plan walk past
         # the switch, which is the one thing it exists to stop.
-        _refuse_deletion(source)
+        _refuse_deletion(source, prefix)
         return
 
     if pending["kind"] in _BULK_DELETE_KINDS:
@@ -3821,9 +2673,8 @@ def _perform_manual_downloads(
     try:
         wanted = list(entries)
         outcomes = Downloader(http, options, logger=server.logger, ledger=ledger).run(wanted)
-        # The builds are on disk now, so they stop being "updates to fetch". Done here rather
-        # than left to the next check so the very next ``!!muc list`` shows the new state.
-        classify_downloaded(wanted, folder, ledger)
+        # The builds are verified on disk now, so promote them directly without re-hashing.
+        _mark_ready_from_outcomes(wanted, outcomes)
         if _last_report is not None:
             _last_report.download_folder = str(folder)
     finally:
@@ -3907,19 +2758,6 @@ def _reply_to(source: CommandSource, message: str) -> None:
         server = _server
         if server is not None:
             server.logger.debug("could not reply to {}: {}".format(source, error))
-
-
-def _field(label: str, value: str, value_colour: Any = RColor.white) -> RTextList:
-    """``Label: value`` with the label in aqua.
-
-    The trailing ``: `` is part of the translated label rather than added here, so the
-    punctuation is translatable and the two languages can disagree about it.
-
-    Shared with the help page's ``command -- description`` rows so the screens look like they
-    come from the same plugin: aqua is always the thing you act on (a command, a button, a
-    label), white is the content, gray is an aside.
-    """
-    return RTextList(RText(label, RColor.aqua), RText(value, value_colour))
 
 
 def _approved_install_count(server: PluginServerInterface) -> int:
@@ -4236,205 +3074,16 @@ def _reload_config(source: CommandSource) -> None:
     source.reply(tr("console.config_reloaded"))
 
 
-def _plugin_title(server: Optional[PluginServerInterface]) -> Tuple[str, str]:
-    """``(name, version)`` from the plugin metadata, falling back to a constant.
-
-    Reading the metadata is not allowed to raise: it is only used to draw a title bar, and a
-    missing version is worth far less than a command that errors out. The fallback name is the
-    plugin id so it is at least recognisable.
-    """
-    getter = getattr(server, "get_self_metadata", None)
-    if getter is None:
-        return _FALLBACK_TITLE, ""
-    try:
-        metadata = getter()
-    except Exception:  # noqa: BLE001 - a title is not worth failing a command over
-        return _FALLBACK_TITLE, ""
-    name = str(getattr(metadata, "name", "") or _FALLBACK_TITLE)
-    version = str(getattr(metadata, "version", "") or "")
-    return name, version
-
-
-def _title_bar_metrics(
-    server: Optional[PluginServerInterface] = None,
-) -> Tuple[str, str, int, int]:
-    """``(name, version, bars, total)`` — the title bar's arithmetic, in exactly one place.
-
-    ``bars`` is how many ``=`` go on each side, and ``total`` is what the bar therefore draws:
-    ``2 * bars + len(core) + 4``. The closing rule is sized to the same ``total`` rather than
-    recomputing it from ``_TITLE_WIDTH`` (the two differ by one column whenever the arithmetic
-    leaves a remainder), which is what makes a screen's top and bottom edges line up — and why
-    both of them have to come from here rather than from two copies of the sum.
-    """
-    name, version = _plugin_title(server)
-    core = "{} v{}".format(name, version) if version else name
-    bars = max(_TITLE_BAR_MIN, (_TITLE_WIDTH - len(core) - 4) // 2)
-    return name, version, bars, 2 * bars + len(core) + 4
-
-
-def _title_line(server: Optional[PluginServerInterface] = None) -> RTextList:
-    """``========  Mod Update Checker v1.0.0  ========`` — the name and version read from
-    the plugin metadata, so the example above is just a shape, not a version to keep in step.
-
-    The bar is sized to the name so the two sides stay even, with a floor so a very long or
-    very short name still looks deliberate. Name and version are coloured differently because
-    the version is the part an admin is usually looking for when they report a problem.
-    """
-    name, version, bars, _total = _title_bar_metrics(server)
-    rule = "=" * bars
-    line = RTextList(RText(rule, RColor.gold), "  ", RText(name, RColor.aqua))
-    if version:
-        line.append(RText(" v" + version, RColor.yellow))
-    line.append("  ")
-    line.append(RText(rule, RColor.gold))
-    return line
-
-
-def _fit_rule_caption(caption: str, limit: int) -> str:
-    """``caption`` cut to at most ``limit`` columns, ending in an ellipsis.
-
-    Measured with :func:`report.display_width` — the same model the rule's arithmetic uses —
-    so the cut cannot disagree with the sum that asked for it, and a Chinese caption is not
-    silently cut half a character short of where the line says it ends.
-    """
-    if limit <= 0:
-        return ""
-    if display_width(caption) <= limit:
-        return caption
-    if display_width(ELLIPSIS) > limit:
-        return ""
-    kept = ""
-    used = 0
-    for char in caption:
-        char_width = display_width(char)
-        if used + char_width + display_width(ELLIPSIS) > limit:
-            break
-        kept += char
-        used += char_width
-    return kept + ELLIPSIS
-
-
 def _rule_line(caption: str = "") -> RTextList:
-    """``========  caption  ========`` — the plain rule every screen now closes with.
-
-    Sized to the **title bar's own total width**, from the same helper the bar itself uses, so
-    the top and bottom edges of a screen line up whatever the plugin is called and whatever
-    version it is.
-
-    With no caption it is a plain run of ``=``; with one it carries the reminder that belongs
-    at the bottom of that screen — the listing says which of its parts can be hovered and which
-    can be clicked. Callers pass a caption only where the reader has a mouse: on the console
-    the same sentence would be describing things a terminal cannot do, so the rule stays plain.
-
-    A caption too wide for the bar is **cut**, not allowed to push the bar wider. The floor on
-    each side used to do the opposite: once the caption no longer fit, ``max(_TITLE_BAR_MIN, …)``
-    on each side started *adding* columns, so the line grew past the title bar exactly when it
-    needed to stay inside it. Cutting is the honest failure — the reader still gets the
-    sentence, shortened, on a line that matches the screen — and the alternative, a caption
-    silently dropping off the end, would hide that a translation needs shortening.
-    """
-    _name, _version, _bars, total = _title_bar_metrics(_server)
-    if not caption:
-        return RTextList(RText("=" * total, RColor.gold))
-    room = total - display_width(caption) - 4
-    if room < 2 * _TITLE_BAR_MIN:
-        caption = _fit_rule_caption(caption, total - 2 * _TITLE_BAR_MIN - 4)
-        room = total - display_width(caption) - 4
-    left = max(_TITLE_BAR_MIN, room // 2)
-    right = max(_TITLE_BAR_MIN, room - left)
-    return RTextList(
-        RText("=" * left, RColor.gold), "  ",
-        RText(caption, RColor.gray), "  ",
-        RText("=" * right, RColor.gold),
-    )
+    return _screens_rule_line(caption, _server)
 
 
 def _rows_rule_hint() -> str:
-    """The closing rule's caption for screens whose rows carry the two hoverable handles.
-
-    The labels are read from the same keys the rows themselves use, so the sentence cannot
-    claim ``[版本]`` hoverable in a language where the label is spelled something else. The
-    status tag is named too: it is the one column that says nothing about itself on the row
-    (every row spells it the same), so the hint is where a reader finds out it can be hovered.
-    """
-    return tr("command.rule.hint_rows", version=tr("line.version_label"),
-              status="[{}]".format(tr("line.status_word")),
-              details=tr("command.list.detail_link"))
-
-
-#: How wide each ASCII character is for the player's help page, in **quarters of a letter**.
-#:
-#: This used to be a table of its own, fitted by ``bench/help_width_model.py`` against the
-#: shipped Minecraft font and the font in the reader's screenshot. It is now
-#: :data:`report.GLYPH_QUARTERS` — the same table the ``!!muc list`` columns are padded with,
-#: measured off that client glyph by glyph (``bench/read_band_runs.py`` prints the advance of
-#: every run of pixels). Two tables would have drifted apart the first time either was tuned,
-#: and they are answering the same question: how wide does the game draw this?
-#:
-#: No model can be exact everywhere — a font whose space is a whole letter can only be aligned
-#: in whole-letter steps — so the aim is "as straight as the font allows", not for perfection.
-
-
-def _help_line(description: str, command: str, action: Any, width: int,
-               monospaced: bool, hover: str = "") -> RTextList:
-    """One ``!!muc <subcommand>  -- description`` row, left column padded to ``width``.
-
-    The separator carries its own leading space, so the column is exactly as wide as the longest
-    command on the page, and every description starts at the same place. ``width`` is measured
-    from the rows that are actually printed rather than kept as a constant — a hand-kept number
-    is one more thing to remember when a command is added, and getting it wrong pushes the
-    longest row out of alignment rather than failing visibly.
-
-    ``monospaced`` picks the unit: the console's font is fixed-width, so character count *is*
-    the width there and the padding is exact; the game's font is proportional, so the padding
-    comes from ``text_quarters``' model — as close as a server can get without seeing the
-    client's font.
-
-    ``hover`` is the tooltip: the parts of a command's story that do not belong on a list line
-    (which statuses ``list`` accepts, what ``install`` steps do). It is attached to every piece
-    of the row rather than to the row as a whole: a list's own style lives on an empty header
-    and whether the client passes it down is the client's business — per piece, hovering
-    anywhere on the row works.
-
-    The click is two-sided, and that is on purpose. The **command** keeps its own action (run
-    for a command that works bare, fill for one that needs an argument); the **description**
-    (and the padding between them) always *fills the command in* — the reader asked for that
-    after clicking a description and getting nothing, and filling is the harmless half: worst
-    case the command is sitting in the input box, ready, and nothing has run.
-    """
-    if monospaced:
-        padding = " " * max(0, width - len(command))
-    else:
-        padding = " " * max(
-            0, int((width - text_quarters(command)) / QUARTERS_PER_LETTER + 0.5)
-        )
-    click = command + (" " if action is RAction.suggest_command else "")
-    fill = command + (" " if action is RAction.suggest_command else "")
-    pieces = [
-        RText(command, RColor.aqua).set_click_event(action, click),
-        RText(padding + " -- ", RColor.gray).set_click_event(RAction.suggest_command, fill),
-        RText(description, RColor.white).set_click_event(RAction.suggest_command, fill),
-    ]
-    if hover:
-        for piece in pieces:
-            piece.set_hover_text(hover)
-    return RTextList(*pieces)
+    return _screens_rows_rule_hint(tr)
 
 
 def _list_filter_hover() -> str:
-    """``list`` 那一行的浮窗：能填在后面的状态，一行一个。
-
-    从 ``ALL_STATUSES`` 现算而不是抄一份写死的清单：加一个状态时，这份提示跟着长——而它
-    正是筛选参数唯一会被读到的地方（筛选只认这些名字）。**一行一个**，不是逗号连成一长串：
-    客户端只在空格处断行，十个状态连排会溢出整个屏幕（用户截图里的第一件事）；排版交给
-    ``command.help.hover_status_line``（一行格式：名字 + 键）。
-    """
-    options = "\n".join(
-        tr("command.help.hover_status_line", name=tr("status." + name),
-           status_key=name)
-        for name in ALL_STATUSES
-    )
-    return tr("command.help.hover_list", options=options)
+    return _screens_list_filter_hover(tr)
 
 
 def _show_help(source: CommandSource, prefix: str = ROOT_LITERALS[0]) -> None:
@@ -4575,7 +3224,7 @@ def _command_tree(prefix: str):
                 lambda source: _show_help(source, prefix)
             )
         )
-        .then(Literal("summary").runs(_show_summary))
+        .then(Literal("summary").runs(lambda source: _show_summary(source, prefix)))
         .then(Literal("check").runs(_trigger_check))
         .then(
             Literal("list")
@@ -4718,7 +3367,8 @@ def on_load(server: PluginServerInterface, prev_module: Any) -> None:
         # from a future version would not pass the old ``isinstance`` either.
         if previous_players is not None and hasattr(previous_players, "add") \
                 and hasattr(previous_players, "__iter__"):
-            _online_players = previous_players
+            with _online_players_lock:
+                _online_players = previous_players
         previous_stop = getattr(prev_module, "_stop_scheduler", None)
         if callable(previous_stop):
             try:
@@ -4745,7 +3395,7 @@ def on_load(server: PluginServerInterface, prev_module: Any) -> None:
     _register_commands(server)
 
     if not _config.enabled:
-        server.logger.info("[Mod Update Checker] disabled by config")
+        server.logger.info(tr("console.disabled_by_config"))
         return
 
     # Count the jars by listing the directory — deliberately NOT by scanning them.
@@ -4765,15 +3415,19 @@ def on_load(server: PluginServerInterface, prev_module: Any) -> None:
                 tr("console.no_mods_directory", directory=str(directory))
             )
         else:
-            # "could not be listed" and "holds no jars" are different answers that both count
-            # zero here; asking for the reason is one extra directory listing and no jar reads.
-            unreadable = directory_error(directory)
+            if (
+                directory_error is _scanner_directory_error
+                and iter_mod_jars is _scanner_iter_mod_jars
+            ):
+                jars, _disabled, unreadable = list_mod_jars(directory)
+            else:
+                unreadable = directory_error(directory)
+                jars = [] if unreadable else iter_mod_jars(directory)[0]
             if unreadable:
                 server.logger.warning(
                     tr("console.mods_unreadable", directory=str(directory), error=unreadable)
                 )
             else:
-                jars, _disabled = iter_mod_jars(directory)
                 server.logger.info(
                     tr("console.loaded", count=len(jars), directory=str(directory))
                 )
@@ -4840,7 +3494,8 @@ def on_server_stop(server: PluginServerInterface, server_return_code: int) -> No
     # nonsense; the event is also the natural point to drop stale player state, and a staged
     # ``!!muc confirm`` — whose whole point is that it is acted on now, not at some later stop.
     _stop_event.set()
-    _online_players.clear()
+    with _online_players_lock:
+        _online_players.clear()
     _clear_pending()
 
     if not _config.enabled:
