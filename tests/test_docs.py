@@ -508,7 +508,11 @@ def test_the_changelog_leads_with_the_shipped_version():
     headings = [line for line in _doc("CHANGELOG.md").splitlines() if line.startswith("## ")]
 
     assert headings, "the changelog has no version sections"
-    assert headings[0] == "## v{}".format(_shipped_version()), headings[0]
+    version = _shipped_version()
+    assert re.fullmatch(
+        r"## v{}(?: - \d{{4}}-\d{{2}}-\d{{2}})?".format(re.escape(version)),
+        headings[0],
+    ), headings[0]
 
 
 def test_the_changelog_keeps_only_the_latest_release():

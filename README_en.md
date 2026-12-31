@@ -57,11 +57,11 @@ kept as a backup. No API key, no extra dependencies.
 A listing in game looks like this (the Chinese screenshot form is in [`README.md`](README.md)):
 
 ```
-============  Mod Update Checker v1.6.3  ============
+============  Mod Update Checker v1.6.4  ============
 server: 26.3 / Fabric (version source: server_info)
-[1] Lithium                 [version]  [status: up]  [details]
-[2] Sodium                 [version]  [status: up]  [details]
-[3] Iris                    [version]  [status: ok]  [details]
+[1] Carpet                  [versions]  [status: ↑]  [details]
+[2] Lithium                 [versions]  [status: ↑]  [details]
+[3] FerriteCore             [versions]  [status: ✔]  [details]
 3 mod(s).
 Checked 3 jar(s): 1 up to date, 2 with updates not yet downloaded, ...
 one mod's detail (version change and links): !!muc info <number>.

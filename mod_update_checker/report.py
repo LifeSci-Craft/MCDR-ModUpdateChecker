@@ -1299,7 +1299,9 @@ def render_tally(report: Report, tr: Translator) -> str:
     tally = report.counts()
     return tr(
         "report.tally",
-        total=len(report.entries),
+        # ``.old`` backups live in ``report.entries`` so listing/handle lookup stays uniform,
+        # but they are not checked mod jars and must not inflate the total count.
+        total=len(report.entries) - tally.get(STATUS_OLD_BACKUP, 0),
         up_to_date=tally.get(STATUS_UP_TO_DATE, 0),
         update=tally.get(STATUS_UPDATE_AVAILABLE, 0),
         awaiting=tally.get(STATUS_AWAITING_INSTALL, 0),

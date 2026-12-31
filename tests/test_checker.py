@@ -3190,7 +3190,8 @@ def test_a_backup_is_not_one_of_the_mods(tmp_path, upstream):
     三个计数器说的都是「Mod」，而备份不是 Mod。把它算进去会让「共检查 N 个 jar」在一个
     只是攒了几个 .old 的服务器上莫名其妙地变大。
     """
-    from mod_update_checker.report import STATUS_OLD_BACKUP
+    from mod_update_checker.i18n import make_translator
+    from mod_update_checker.report import STATUS_OLD_BACKUP, render_tally
 
     scenario = build_scenario(tmp_path, upstream)
     (scenario.directory / "alpha.jar.old").write_bytes(b"x" * 16)
@@ -3202,6 +3203,10 @@ def test_a_backup_is_not_one_of_the_mods(tmp_path, upstream):
     assert report.counts()[STATUS_OLD_BACKUP] == 1
     assert report.updates == [entry for entry in report.updates], "备份混进了待更新列表"
     assert all(entry.status != STATUS_OLD_BACKUP for entry in report.updates)
+    zh_tally = render_tally(report, make_translator("zh_cn"))
+    en_tally = render_tally(report, make_translator("en_us"))
+    assert zh_tally.startswith("共检查 {} 个 jar".format(report.total_jars)), zh_tally
+    assert en_tally.startswith("Checked {} jar(s)".format(report.total_jars)), en_tally
 
 
 # --------------------------------------------------------------------------------------
