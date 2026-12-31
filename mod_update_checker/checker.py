@@ -68,7 +68,7 @@ from .report import (
 )
 from .report import normalise_name as report_normalise_name
 from .scanner import ScanResult, ScannedMod, missing_dependencies
-from .serverinfo import ServerContext
+from .serverinfo import ServerContext, mod_supports_server_version
 from .upstream import HttpClient, RateLimiter, UpstreamError
 from .versioning import compare
 
@@ -763,6 +763,16 @@ class Checker:
             self._note_spelling_difference(entry, local_version)
             return
 
+        if _cross_game_version(local_version, latest, mod, server):
+            entry.status = STATUS_UPDATE_AVAILABLE
+            targets = _local_game_targets(local_version, mod)
+            entry.add_note(
+                "note.cross_mc_version",
+                targets=targets,
+                server=server.mc_version or "?",
+            )
+            return
+
         if local_version.version_number == latest.version_number:
             entry.status = STATUS_UP_TO_DATE
             entry.add_note("note.same_version_newer_build")
@@ -925,6 +935,7 @@ class Checker:
                 matched_by=MATCHED_BY_MANUAL,
                 note_key="note.matched_by_manual",
                 note_args={"project": target},
+                local_mod=mod,
             )
         return leftover
 
@@ -1043,7 +1054,9 @@ class Checker:
 
         asked_modrinth = bool(self.options.use_modrinth)
         by_modrinth = (
-            self._match_on_modrinth(entry, query, server) if asked_modrinth else False
+            self._match_on_modrinth(entry, query, server, local_mod=mod)
+            if asked_modrinth
+            else False
         )
         if by_modrinth:
             return
@@ -1065,7 +1078,11 @@ class Checker:
             self._cache.put(mod.sha1, {"resolved": False})
 
     def _match_on_modrinth(
-        self, entry: UpdateEntry, query: str, server: ServerContext
+        self,
+        entry: UpdateEntry,
+        query: str,
+        server: ServerContext,
+        local_mod: Optional[ScannedMod] = None,
     ) -> Optional[bool]:
         """``True`` resolved, ``False`` asked and not found, ``None`` could not ask."""
         assert self._modrinth is not None
@@ -1102,6 +1119,7 @@ class Checker:
             matched_by=MATCHED_BY_NAME,
             note_key="note.matched_by_name",
             note_args={"slug": hit.slug},
+            local_mod=local_mod,
         )
         return True
 
@@ -1115,6 +1133,7 @@ class Checker:
         matched_by: str,
         note_key: str,
         note_args: Dict[str, Any],
+        local_mod: Optional[ScannedMod] = None,
     ) -> None:
         """Fill in one entry from a project's version list, whoever produced that list.
 
@@ -1178,6 +1197,20 @@ class Checker:
             return
 
         _record_download(entry, newest)
+        if (
+            local_mod is not None
+            and server.mc_version
+            and server.mc_version in newest.game_versions
+            and mod_supports_server_version(local_mod, server.mc_version) is False
+        ):
+            entry.status = STATUS_UPDATE_AVAILABLE
+            targets = local_mod.metadata.mc_range_text if local_mod.metadata else "?"
+            entry.add_note(
+                "note.cross_mc_version",
+                targets=targets,
+                server=server.mc_version,
+            )
+            return
         self._decide_by_string(entry)
 
     @staticmethod
@@ -1210,7 +1243,12 @@ class Checker:
             if entry is None or entry.status == STATUS_IGNORED:
                 continue
             note = mc_mismatch_note(mod, server.mc_version)
-            if note is not None and note[0] not in {key for key, _ in entry.notes}:
+            existing_keys = {key for key, _ in entry.notes}
+            if (
+                note is not None
+                and note[0] not in existing_keys
+                and "note.cross_mc_version" not in existing_keys
+            ):
                 entry.add_note(note[0], **note[1])
 
         client_only = [
@@ -1316,6 +1354,35 @@ class Checker:
         if entry.status == STATUS_NOT_A_MOD:
             return "not-a-mod"
         return ""
+
+
+def _cross_game_version(
+    local_version: ModrinthVersion,
+    latest: ModrinthVersion,
+    mod: ScannedMod,
+    server: ServerContext,
+) -> bool:
+    """True when ``latest`` targets ``server.mc_version`` and the installed jar does not.
+
+    Version strings cannot be trusted across Minecraft releases: authors mix naming styles
+    (``0.26.2+mc26.3`` vs ``mc26.4.1-0.26.2-fabric``), reuse identical mod version numbers
+    per game version, or ship lower numbers on a newly ported branch.
+    """
+    mc_version = server.mc_version
+    if not mc_version or mc_version not in latest.game_versions:
+        return False
+    if local_version.game_versions:
+        return mc_version not in local_version.game_versions
+    return mod_supports_server_version(mod, mc_version) is False
+
+
+def _local_game_targets(local_version: ModrinthVersion, mod: ScannedMod) -> str:
+    """Short label describing which Minecraft version(s) the installed jar targets."""
+    if local_version.game_versions:
+        return ", ".join(local_version.game_versions[-6:]) or "?"
+    if mod.metadata is not None:
+        return mod.metadata.mc_range_text
+    return "?"
 
 
 def _in_channels(version: ModrinthVersion, channels: Sequence[str]) -> bool:

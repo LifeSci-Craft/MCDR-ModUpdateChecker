@@ -101,6 +101,7 @@
   "matched_by.manual": "matched by your project map",
   "note.declared_mc": "declares support for Minecraft {range}",
   "note.mc_mismatch": "built for {range}, but this server runs {server}",
+  "note.cross_mc_version": "cross-version update: the installed build targets {targets}, not Minecraft {server}",
   "note.bundled_jars": "bundles {count} nested jar(s); those are not checked separately",
   "note.client_only": "is client-only; on a server it does nothing",
   "note.client_only_dependency": "depends on {dep}, which is not in mods/ - Modrinth marks it as unsupported on a server (client-only), so it is not counted as a missing dependency",
