@@ -3202,3 +3202,201 @@ def test_a_backup_is_not_one_of_the_mods(tmp_path, upstream):
     assert report.counts()[STATUS_OLD_BACKUP] == 1
     assert report.updates == [entry for entry in report.updates], "备份混进了待更新列表"
     assert all(entry.status != STATUS_OLD_BACKUP for entry in report.updates)
+
+
+# --------------------------------------------------------------------------------------
+# 跨 Minecraft 版本更新判定
+# --------------------------------------------------------------------------------------
+
+
+def _run_for_server(upstream, scenario, server, map_path=None):
+    options = make_options(upstream, mc_version=server.mc_version)
+    checker = Checker(options)
+    try:
+        return checker.run(scenario.scan(), server, map_path=map_path)
+    finally:
+        checker.close()
+
+
+def test_cross_mc_version_updates_ignore_mismatched_version_spellings(tmp_path, upstream):
+    """跨 MC 版本时，命名格式差异、同版本号重建、新分支版本号更低都应判为可更新。"""
+    target_server = ServerContext(mc_version="26.4.1", mc_version_source="config", loader="fabric")
+    scenario = Scenario(tmp_path, upstream)
+
+    # 1. Lithium 风格：jar 写 0.26.2+mc26.3，Modrinth 写 mc26.4.1-0.26.2-fabric
+    lithium = scenario.add_jar("lithium.jar", id="lithium", version="0.26.2+mc26.3", name="Lithium")
+    upstream.add_project(
+        FakeProject(
+            id="proj-lithium",
+            slug="lithium",
+            title="Lithium",
+            versions=[
+                _version("proj-lithium", "li-263", "mc26.3-0.26.2-fabric", lithium.sha1,
+                         game_versions=("26.3",), date="2026-01-01T00:00:00Z",
+                         filename="lithium-mc26.3-0.26.2.jar"),
+                _version("proj-lithium", "li-2641", "mc26.4.1-0.26.2-fabric", "1" * 40,
+                         game_versions=("26.4.1",), date="2026-02-01T00:00:00Z",
+                         filename="lithium-mc26.4.1-0.26.2.jar"),
+            ],
+        )
+    )
+
+    # 2. 同版本号但针对 26.4.1 重新构建
+    same_ver = scenario.add_jar("samever.jar", id="samever", version="0.20.1", name="SameVer")
+    upstream.add_project(
+        FakeProject(
+            id="proj-samever",
+            slug="samever",
+            title="SameVer",
+            versions=[
+                _version("proj-samever", "sv-263", "0.20.1", same_ver.sha1,
+                         game_versions=("26.3",), date="2026-01-01T00:00:00Z",
+                         filename="samever-26.3-0.20.1.jar"),
+                _version("proj-samever", "sv-2641", "0.20.1", "2" * 40,
+                         game_versions=("26.4.1",), date="2026-02-01T00:00:00Z",
+                         filename="samever-26.4.1-0.20.1.jar"),
+            ],
+        )
+    )
+
+    # 3. 26.4.1 适配分支版本号反而低于 26.3
+    lower_ver = scenario.add_jar("lowerver.jar", id="lowerver", version="1.5.0+mc26.3", name="LowerVer")
+    upstream.add_project(
+        FakeProject(
+            id="proj-lowerver",
+            slug="lowerver",
+            title="LowerVer",
+            versions=[
+                _version("proj-lowerver", "lv-263", "1.5.0+mc26.3", lower_ver.sha1,
+                         game_versions=("26.3",), date="2026-01-01T00:00:00Z",
+                         filename="lowerver-1.5.0+mc26.3.jar"),
+                _version("proj-lowerver", "lv-2641", "1.4.0+mc26.4.1", "3" * 40,
+                         game_versions=("26.4.1",), date="2026-02-01T00:00:00Z",
+                         filename="lowerver-1.4.0+mc26.4.1.jar"),
+            ],
+        )
+    )
+
+    report = _run_for_server(upstream, scenario, target_server)
+
+    for mod_id, expected_latest, expected_file in (
+        ("lithium", "mc26.4.1-0.26.2-fabric", "lithium-mc26.4.1-0.26.2.jar"),
+        ("samever", "0.20.1", "samever-26.4.1-0.20.1.jar"),
+        ("lowerver", "1.4.0+mc26.4.1", "lowerver-1.4.0+mc26.4.1.jar"),
+    ):
+        entry = entry_for(report, mod_id)
+        assert entry.status == STATUS_UPDATE_AVAILABLE, mod_id
+        assert entry.latest_version == expected_latest, mod_id
+        assert entry.download_filename == expected_file, mod_id
+        assert entry.download_sha1, mod_id
+        note = dict(entry.notes)["note.cross_mc_version"]
+        assert note["targets"] == "26.3"
+        assert note["server"] == "26.4.1"
+
+
+def test_cross_mc_version_keeps_local_ahead_when_local_supports_target(tmp_path, upstream):
+    """本地构建已经支持目标游戏版本时，仍应按版本号比较，不得误报为跨版本更新。"""
+    target_server = ServerContext(mc_version="26.4.1", mc_version_source="config", loader="fabric")
+    scenario = Scenario(tmp_path, upstream)
+    both = scenario.add_jar(
+        "both.jar", id="both", version="2.0.0", name="Both", depends={"minecraft": ">=26.3"}
+    )
+    upstream.add_project(
+        FakeProject(
+            id="proj-both",
+            slug="both",
+            title="Both",
+            versions=[
+                _version("proj-both", "both-200", "2.0.0", both.sha1,
+                         game_versions=("26.3", "26.4.1"), date="2026-01-01T00:00:00Z",
+                         filename="both-2.0.0.jar"),
+                _version("proj-both", "both-100", "1.0.0", "4" * 40,
+                         game_versions=("26.4.1",), date="2026-02-01T00:00:00Z",
+                         filename="both-1.0.0.jar"),
+            ],
+        )
+    )
+
+    report = _run_for_server(upstream, scenario, target_server)
+
+    entry = entry_for(report, "both")
+    assert entry.status == STATUS_LOCAL_AHEAD
+    assert "note.cross_mc_version" not in dict(entry.notes)
+
+
+def test_cross_mc_version_works_for_empty_upstream_game_versions_and_name_or_map(tmp_path, upstream):
+    """Stage 1 上游 game_versions 为空，以及 Stage 2/3 时，可回退到 jar 声明的 mc_range。"""
+    target_server = ServerContext(mc_version="26.4.1", mc_version_source="config", loader="fabric")
+    scenario = Scenario(tmp_path, upstream)
+
+    # Stage 1: 上游本地构建记录未填 game_versions，但 jar 声明 ~26.3
+    fallback_hash = scenario.add_jar(
+        "fallbackhash.jar", id="fallbackhash", version="0.26.2+mc26.3",
+        name="FallbackHash", depends={"minecraft": "~26.3"},
+    )
+    upstream.add_project(
+        FakeProject(
+            id="proj-fallback",
+            slug="fallbackhash",
+            title="FallbackHash",
+            versions=[
+                _version("proj-fallback", "fb-old", "0.26.2+mc26.3", fallback_hash.sha1,
+                         game_versions=(), date="2026-01-01T00:00:00Z",
+                         filename="fallbackhash-26.3.jar"),
+                _version("proj-fallback", "fb-new", "mc26.4.1-0.26.2-fabric", "5" * 40,
+                         game_versions=("26.4.1",), date="2026-02-01T00:00:00Z",
+                         filename="fallbackhash-26.4.1.jar"),
+            ],
+        )
+    )
+
+    # Stage 2: project-map.json 手动映射
+    scenario.add_jar(
+        "mapped.jar", id="mappedmod", version="1.5.0+mc26.3",
+        name="MappedMod", depends={"minecraft": "~26.3"},
+    )
+    upstream.add_project(
+        FakeProject(
+            id="proj-mapped",
+            slug="mapped-upstream",
+            title="Mapped Upstream",
+            versions=[
+                _version("proj-mapped", "mp-new", "1.4.0+mc26.4.1", "6" * 40,
+                         game_versions=("26.4.1",), date="2026-02-01T00:00:00Z",
+                         filename="mapped-26.4.1.jar"),
+            ],
+        )
+    )
+    map_path = tmp_path / "project-map.json"
+    map_path.write_text(json.dumps({"by_mod_id": {"mappedmod": "mapped-upstream"}}), encoding="utf-8")
+
+    # Stage 3: 按名称兜底
+    scenario.add_jar(
+        "byname.jar", id="byname", version="2.0.0",
+        name="ByName", depends={"minecraft": ">=26.3 <26.4"},
+    )
+    upstream.add_project(
+        FakeProject(
+            id="proj-byname",
+            slug="byname",
+            title="ByName",
+            versions=[
+                _version("proj-byname", "bn-new", "2.0.0", "7" * 40,
+                         game_versions=("26.4.1",), date="2026-02-01T00:00:00Z",
+                         filename="byname-26.4.1.jar"),
+            ],
+        )
+    )
+
+    report = _run_for_server(upstream, scenario, target_server, map_path=map_path)
+
+    for mod_id, expected_targets in (
+        ("fallbackhash", "~26.3"),
+        ("mappedmod", "~26.3"),
+        ("byname", ">=26.3 <26.4"),
+    ):
+        entry = entry_for(report, mod_id)
+        assert entry.status == STATUS_UPDATE_AVAILABLE, mod_id
+        note = dict(entry.notes)["note.cross_mc_version"]
+        assert note["targets"] == expected_targets
+        assert note["server"] == "26.4.1"

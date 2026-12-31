@@ -101,6 +101,7 @@
   "matched_by.manual": "按你写的映射表匹配",
   "note.declared_mc": "声明支持 Minecraft {range}",
   "note.mc_mismatch": "构建目标是 {range}，但本服运行 {server}",
+  "note.cross_mc_version": "跨版本更新：当前构建面向 {targets}，不适配 Minecraft {server}",
   "note.bundled_jars": "内含 {count} 个嵌套 jar，这些不会被单独检查",
   "note.client_only": "仅客户端 Mod，装在服务端上不起作用",
   "note.client_only_dependency": "依赖 {dep} 不在 mods/ 里，但 Modrinth 标记它不支持服务端(仅客户端使用)——不计入缺少依赖",
