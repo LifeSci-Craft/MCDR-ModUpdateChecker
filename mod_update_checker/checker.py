@@ -1243,7 +1243,12 @@ class Checker:
             if entry is None or entry.status == STATUS_IGNORED:
                 continue
             note = mc_mismatch_note(mod, server.mc_version)
-            if note is not None and note[0] not in {key for key, _ in entry.notes}:
+            existing_keys = {key for key, _ in entry.notes}
+            if (
+                note is not None
+                and note[0] not in existing_keys
+                and "note.cross_mc_version" not in existing_keys
+            ):
                 entry.add_note(note[0], **note[1])
 
         client_only = [

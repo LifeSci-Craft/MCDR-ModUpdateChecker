@@ -3224,7 +3224,13 @@ def test_cross_mc_version_updates_ignore_mismatched_version_spellings(tmp_path, 
     scenario = Scenario(tmp_path, upstream)
 
     # 1. Lithium 风格：jar 写 0.26.2+mc26.3，Modrinth 写 mc26.4.1-0.26.2-fabric
-    lithium = scenario.add_jar("lithium.jar", id="lithium", version="0.26.2+mc26.3", name="Lithium")
+    lithium = scenario.add_jar(
+        "lithium.jar",
+        id="lithium",
+        version="0.26.2+mc26.3",
+        name="Lithium",
+        depends={"minecraft": "~26.3"},
+    )
     upstream.add_project(
         FakeProject(
             id="proj-lithium",
@@ -3289,9 +3295,11 @@ def test_cross_mc_version_updates_ignore_mismatched_version_spellings(tmp_path, 
         assert entry.latest_version == expected_latest, mod_id
         assert entry.download_filename == expected_file, mod_id
         assert entry.download_sha1, mod_id
-        note = dict(entry.notes)["note.cross_mc_version"]
+        notes = dict(entry.notes)
+        note = notes["note.cross_mc_version"]
         assert note["targets"] == "26.3"
         assert note["server"] == "26.4.1"
+        assert "note.mc_mismatch" not in notes, mod_id
 
 
 def test_cross_mc_version_keeps_local_ahead_when_local_supports_target(tmp_path, upstream):
@@ -3397,6 +3405,8 @@ def test_cross_mc_version_works_for_empty_upstream_game_versions_and_name_or_map
     ):
         entry = entry_for(report, mod_id)
         assert entry.status == STATUS_UPDATE_AVAILABLE, mod_id
-        note = dict(entry.notes)["note.cross_mc_version"]
+        notes = dict(entry.notes)
+        note = notes["note.cross_mc_version"]
         assert note["targets"] == expected_targets
         assert note["server"] == "26.4.1"
+        assert "note.mc_mismatch" not in notes, mod_id
